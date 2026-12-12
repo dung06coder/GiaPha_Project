@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   ReactFlow,
@@ -6,23 +6,32 @@ import {
   Background,
   Controls,
   MiniMap,
+  Handle,
+  Position,
   useReactFlow,
   type Edge,
   type NodeMouseHandler,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { GitFork, Search, RotateCcw } from 'lucide-react';
+import { GitFork, Search, RotateCcw, Users, UserCheck } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import CustomMemberNode from '../components/CustomMemberNode';
 import SpouseEdge from '../components/SpouseEdge';
+import CoupleBracketEdge from '../components/CoupleBracketEdge';
 import MemberDetailDrawer from '../components/MemberDetailDrawer';
 import MemberModal, { type MemberItem } from '../components/MemberModal';
-import { getLayoutedElements, type FamilyMemberNode } from '../utils/treeLayout';
 import {
-  filterBloodlineTree,
-  filterTreeByBranch,
-  type ViewMode,
-} from '../utils/treeFilters';
+  MEMBER_NODE_HEIGHT,
+  MEMBER_NODE_WIDTH,
+  type FamilyMemberNode,
+  type TreeGraphNode,
+} from '../utils/treeLayout';
+import {
+  buildTreeByMode,
+  type BranchInfo,
+  type TreeRenderStyle,
+  type TreeScope,
+} from '../utils/treeTransformer';
 
 interface TreeApiResponse {
   clan?: {
@@ -34,25 +43,39 @@ interface TreeApiResponse {
   edges: Edge[];
 }
 
-interface BranchOption {
-  id: number;
-  name: string;
-}
-
 interface FamilyTreePageProps {
   isDemo?: boolean;
 }
 
+/** Điểm neo ẩn (1x1px) đặt dưới trung điểm cặp Cha–Mẹ để nối khung chữ U và thả dây xuống con */
+function CoupleAnchorNodeComponent() {
+  return (
+    <div className="w-px h-px pointer-events-none relative">
+      <Handle
+        type="target"
+        position={Position.Top}
+        id="top"
+        className="!w-0 !h-0 !min-w-0 !min-h-0 !border-0 !bg-transparent"
+      />
+      <Handle
+        type="source"
+        position={Position.Bottom}
+        id="bottom"
+        className="!w-0 !h-0 !min-w-0 !min-h-0 !border-0 !bg-transparent"
+      />
+    </div>
+  );
+}
+
 const nodeTypes = {
   customMemberNode: CustomMemberNode,
+  coupleAnchor: CoupleAnchorNodeComponent,
 };
 
 const edgeTypes = {
   spouseEdge: SpouseEdge,
+  coupleBracketEdge: CoupleBracketEdge,
 };
-
-const NODE_WIDTH = 220;
-const NODE_HEIGHT = 96;
 
 function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
   const { setCenter, fitView } = useReactFlow();
@@ -61,11 +84,15 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
   const [highlightedNodeId, setHighlightedNodeId] = useState<string | null>(null);
   const [selectedDrawerMemberId, setSelectedDrawerMemberId] = useState<string | null>(null);
   const [editingFullMember, setEditingFullMember] = useState<MemberItem | null>(null);
-  const [viewMode, setViewMode] = useState<ViewMode>('ALL');
+
+  // Tách độc lập 2 trục điều khiển: Kiểu vẽ (MAIN / FULL) và Phạm vi xem (ALL / ROOTED / BRANCH / BLOODLINE)
+  const [treeStyle, setTreeStyle] = useState<TreeRenderStyle>('FULL');
+  const [scope, setScope] = useState<TreeScope>('ALL');
+  const [rootMemberId, setRootMemberId] = useState<string>('');
   const [selectedBranchId, setSelectedBranchId] = useState<string>('');
   const [centerMemberId, setCenterMemberId] = useState<string>('');
 
-  const { data: branches = [] } = useQuery<BranchOption[]>({
+  const { data: branches = [] } = useQuery<BranchInfo[]>({
     queryKey: ['branches', isDemo ? 'demo' : 'private'],
     queryFn: async () => {
       const res = await axiosClient.get(isDemo ? '/branches/?demo=true' : '/branches/');
@@ -86,7 +113,7 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
     [branches]
   );
 
-  // Chuẩn hóa danh sách thành viên (nodes) và liên kết (edges) theo quy chuẩn DESIGN.md
+  // Dữ liệu gốc (chưa lọc) dùng chung cho Drawer & danh sách dropdown
   const { baseNodes, baseEdges } = useMemo(() => {
     const rawNodes: FamilyMemberNode[] = (data?.nodes || []).map((node) => ({
       ...node,
@@ -100,112 +127,106 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
     }));
 
     const validIds = new Set(rawNodes.map((n) => n.id));
-
     const rawEdges: Edge[] = (data?.edges || [])
-      .filter((edge) => validIds.has(edge.source) && validIds.has(edge.target))
-      .map((edge) => {
+      .filter((e) => validIds.has(e.source) && validIds.has(e.target))
+      .map((e) => {
         const isSpouse =
-          edge.type === 'spouseEdge' ||
-          edge.id.startsWith('edge-h') ||
-          edge.id.startsWith('e-spouse-') ||
-          Boolean(edge.style?.strokeDasharray);
-
-        if (isSpouse) {
-          // Đường nối Vợ - Chồng: nét đứt ngang màu đỏ hồng (#BE123C)
-          return {
-            ...edge,
-            type: 'spouseEdge',
-            sourceHandle: edge.sourceHandle || 'right',
-            targetHandle: edge.targetHandle || 'left',
-          };
-        }
-
-        // Đường nối Cha Mẹ -> Con: đường gấp khúc nét liền màu nâu xám (#78716C)
-        return {
-          ...edge,
-          type: 'smoothstep',
-          sourceHandle: edge.sourceHandle || 'bottom',
-          targetHandle: edge.targetHandle || 'top',
-          style: {
-            stroke: '#78716C',
-            strokeWidth: 2,
-            ...edge.style,
-          },
-        };
+          e.type === 'spouseEdge' ||
+          e.id.startsWith('edge-h') ||
+          e.id.startsWith('e-spouse-') ||
+          Boolean(e.style?.strokeDasharray);
+        return isSpouse ? { ...e, type: 'spouseEdge' } : e;
       });
 
     return { baseNodes: rawNodes, baseEdges: rawEdges };
   }, [data, branchNameMap]);
 
+  // Chạy đường ống biến đổi 4 chế độ + bố cục FamilyUnit
+  const transformed = useMemo(() => {
+    return buildTreeByMode(baseNodes, baseEdges, {
+      scope,
+      style: treeStyle,
+      rootMemberId: rootMemberId || null,
+      branchId: selectedBranchId ? Number(selectedBranchId) : null,
+      branches,
+      bloodlineCenterId: centerMemberId || null,
+    });
+  }, [baseNodes, baseEdges, scope, treeStyle, rootMemberId, selectedBranchId, branches, centerMemberId]);
+
+  // <--- SỬA: Cây chính chỉ cho chọn Nam trực hệ; Cây đầy đủ cho phép chọn tất cả mọi người
+  const rootCandidateNodes = useMemo(() => {
+    if (treeStyle === 'MAIN') {
+      const allowedSet = new Set(transformed.maleBloodlineMemberIds);
+      return baseNodes.filter((n) => allowedSet.has(n.id));
+    }
+    return baseNodes;
+  }, [baseNodes, treeStyle, transformed.maleBloodlineMemberIds]);
+
+  const activeRootSelectValue = rootCandidateNodes.some((n) => n.id === rootMemberId)
+    ? rootMemberId
+    : rootCandidateNodes[0]?.id || '';
+
+  // Gắn trạng thái highlight khi tìm kiếm hoặc đang mở Drawer
+  const nodes: TreeGraphNode[] = useMemo(() => {
+    return transformed.nodes.map((n) => {
+      if (n.type !== 'customMemberNode') return n;
+      return {
+        ...n,
+        data: {
+          ...n.data,
+          isHighlighted: n.id === highlightedNodeId || n.id === selectedDrawerMemberId,
+        },
+      };
+    });
+  }, [transformed.nodes, highlightedNodeId, selectedDrawerMemberId]);
+
+  const edges = transformed.edges;
+
+  const visibleMemberNodes = useMemo(
+    () => nodes.filter((n): n is FamilyMemberNode => n.type === 'customMemberNode'),
+    [nodes]
+  );
+
+  // Tự động căn giữa vừa khung hình mỗi khi người dùng đổi chế độ xem
+  useEffect(() => {
+    if (nodes.length === 0) return;
+    const timer = setTimeout(() => {
+      fitView({ duration: 400, padding: 0.18 });
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [scope, treeStyle, rootMemberId, selectedBranchId, centerMemberId, fitView, nodes.length]);
+
   const searchSuggestions = useMemo(() => {
     const keyword = searchQuery.trim().toLowerCase();
     if (!keyword) return [];
-    return baseNodes
+    return visibleMemberNodes
       .filter((n) => n.data.full_name.toLowerCase().includes(keyword))
       .slice(0, 6);
-  }, [baseNodes, searchQuery]);
-
-  // Áp dụng bộ lọc (Toàn bộ / Theo Chi / Cây cận huyết 3 đời trên - 3 đời dưới) + Layout
-  const { nodes, edges } = useMemo(() => {
-    let filtered = { nodes: baseNodes, edges: baseEdges };
-
-    if (viewMode === 'BRANCH' && selectedBranchId) {
-      filtered = filterTreeByBranch(baseNodes, baseEdges, Number(selectedBranchId));
-    } else if (viewMode === 'BLOODLINE') {
-      const targetCenter = centerMemberId || baseNodes[0]?.id || null;
-      filtered = filterBloodlineTree(baseNodes, baseEdges, targetCenter, 3, 3);
-    }
-
-    const layouted = getLayoutedElements(filtered.nodes, filtered.edges, 'TB');
-    const activeCenter =
-      viewMode === 'BLOODLINE' ? centerMemberId || baseNodes[0]?.id : null;
-
-    const styledNodes = layouted.nodes.map((n) => ({
-      ...n,
-      data: {
-        ...n.data,
-        isHighlighted:
-          n.id === highlightedNodeId ||
-          n.id === activeCenter ||
-          n.id === selectedDrawerMemberId,
-      },
-    }));
-
-    return { nodes: styledNodes, edges: layouted.edges };
-  }, [
-    baseNodes,
-    baseEdges,
-    viewMode,
-    selectedBranchId,
-    centerMemberId,
-    highlightedNodeId,
-    selectedDrawerMemberId,
-  ]);
+  }, [visibleMemberNodes, searchQuery]);
 
   const handleFocusNode = (targetNode: FamilyMemberNode) => {
     setHighlightedNodeId(targetNode.id);
     setSearchQuery(targetNode.data.full_name);
 
-    const layoutNode = nodes.find((n) => n.id === targetNode.id) || targetNode;
-    const centerX = layoutNode.position.x + NODE_WIDTH / 2;
-    const centerY = layoutNode.position.y + NODE_HEIGHT / 2;
-
+    const centerX = targetNode.position.x + MEMBER_NODE_WIDTH / 2;
+    const centerY = targetNode.position.y + MEMBER_NODE_HEIGHT / 2;
     setCenter(centerX, centerY, { zoom: 1.15, duration: 600 });
   };
 
-  const handleNodeClick: NodeMouseHandler<FamilyMemberNode> = (_, clickedNode) => {
-    setSelectedDrawerMemberId(clickedNode.id);
+  const handleNodeClick: NodeMouseHandler<TreeGraphNode> = (_, clickedNode) => {
+    if (clickedNode.type === 'customMemberNode') {
+      setSelectedDrawerMemberId(clickedNode.id);
+    }
   };
 
   const handleResetFilters = () => {
-    setViewMode('ALL');
+    setScope('ALL');
+    setTreeStyle('FULL');
+    setRootMemberId('');
     setSelectedBranchId('');
     setCenterMemberId('');
     setHighlightedNodeId(null);
     setSearchQuery('');
-    setTimeout(() => {
-      fitView({ duration: 400 });
-    }, 50);
   };
 
   const clanTitle = data?.clan?.name
@@ -216,7 +237,8 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 bg-white p-4 rounded-xl shadow-sm border border-gold/40">
+      {/* Thanh tiêu đề & Bộ điều khiển 4 chế độ */}
+      <div className="flex flex-col gap-3 bg-white p-4 rounded-xl shadow-sm border border-gold/50">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-crimson/10 rounded-lg border border-gold/40">
@@ -225,25 +247,56 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
             <div>
               <h2 className="text-xl font-serif font-bold text-wood">{clanTitle}</h2>
               <p className="text-xs text-stone-500">
-                {isDemo
-                  ? 'Click vào từng thẻ thành viên để xem hồ sơ mẫu • Kéo thả hoặc cuộn chuột để phóng to/thu nhỏ'
-                  : 'Click vào thẻ thành viên để xem chi tiết tiểu sử và thêm nhanh Con / Vợ / Chồng'}
+                {treeStyle === 'MAIN'
+                  ? 'Chế độ Cây chính: Chỉ hiển thị Nam giới thuộc huyết thống trực hệ'
+                  : 'Chế độ Cây đầy đủ: Hiển thị tất cả thành viên, cặp Cha–Mẹ liền khối nối dưới'}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleResetFilters}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 text-xs font-medium text-wood hover:bg-parchment transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Xem toàn bộ cây</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Trục 1: Chọn Kiểu vẽ (Độc lập với Phạm vi dữ liệu) */}
+            <div className="inline-flex rounded-lg bg-parchment p-1 border border-gold/60">
+              <button
+                type="button"
+                onClick={() => setTreeStyle('MAIN')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  treeStyle === 'MAIN'
+                    ? 'bg-crimson text-white shadow-sm'
+                    : 'text-wood hover:bg-white/70'
+                }`}
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>Cây chính</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTreeStyle('FULL')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  treeStyle === 'FULL'
+                    ? 'bg-crimson text-white shadow-sm'
+                    : 'text-wood hover:bg-white/70'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Cây đầy đủ</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-stone-300 text-xs font-medium text-wood hover:bg-parchment transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Mặc định</span>
+            </button>
+          </div>
         </div>
 
-        {/* Thanh Tìm kiếm & Bộ lọc */}
+        {/* Trục 2: Tìm kiếm + Phạm vi dữ liệu + Điều kiện phụ */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-stone-100">
+          {/* Ô tìm kiếm */}
           <div className="relative">
             <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -273,30 +326,53 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
             )}
           </div>
 
+          {/* Chọn Phạm vi hiển thị */}
           <div>
             <select
-              value={viewMode}
+              value={scope}
               onChange={(e) => {
-                const nextMode = e.target.value as ViewMode;
-                setViewMode(nextMode);
-                if (nextMode === 'BLOODLINE' && !centerMemberId && baseNodes[0]) {
+                const nextScope = e.target.value as TreeScope;
+                setScope(nextScope);
+                if (nextScope === 'ROOTED' && !rootMemberId && rootCandidateNodes[0]) {
+                  setRootMemberId(rootCandidateNodes[0].id);
+                }
+                if (nextScope === 'BRANCH' && !selectedBranchId && branches[0]) {
+                  setSelectedBranchId(String(branches[0].id));
+                }
+                if (nextScope === 'BLOODLINE' && !centerMemberId && baseNodes[0]) {
                   setCenterMemberId(baseNodes[0].id);
                 }
               }}
               className="w-full px-3 py-2 bg-parchment border border-stone-300 rounded-lg text-sm focus:ring-2 focus:ring-crimson outline-none"
             >
-              <option value="ALL">Chế độ: Toàn bộ dòng họ</option>
-              <option value="BRANCH">Chế độ: Lọc theo Chi / Nhánh</option>
-              <option value="BLOODLINE">Chế độ: Cây cận huyết (3 đời trên - 3 đời dưới)</option>
+              <option value="ALL">Phạm vi: Toàn bộ dòng họ</option>
+              <option value="ROOTED">Phạm vi: Chọn 1 người làm gốc</option>
+              <option value="BRANCH">Phạm vi: Xem theo Chi nhánh (+ trục tổ tiên)</option>
+              <option value="BLOODLINE">Phạm vi: Cây cận huyết (3 đời trên - 3 đời dưới)</option>
             </select>
           </div>
 
+          {/* Ô chọn tham số phụ theo Phạm vi */}
           <div>
-            {viewMode === 'BRANCH' && (
+            {scope === 'ROOTED' && (
+              <select
+                value={activeRootSelectValue}
+                onChange={(e) => setRootMemberId(e.target.value)}
+                className="w-full px-3 py-2 bg-parchment border border-gold rounded-lg text-sm focus:ring-2 focus:ring-crimson outline-none"
+              >
+                {rootCandidateNodes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    Gốc: {n.data.full_name} (Đời {n.data.generation})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {scope === 'BRANCH' && (
               <select
                 value={selectedBranchId}
                 onChange={(e) => setSelectedBranchId(e.target.value)}
-                className="w-full px-3 py-2 bg-parchment border border-stone-300 rounded-lg text-sm focus:ring-2 focus:ring-crimson outline-none"
+                className="w-full px-3 py-2 bg-parchment border border-gold rounded-lg text-sm focus:ring-2 focus:ring-crimson outline-none"
               >
                 <option value="">-- Chọn Chi / Nhánh --</option>
                 {branches.map((b) => (
@@ -307,11 +383,11 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
               </select>
             )}
 
-            {viewMode === 'BLOODLINE' && (
+            {scope === 'BLOODLINE' && (
               <select
                 value={centerMemberId || baseNodes[0]?.id || ''}
                 onChange={(e) => setCenterMemberId(e.target.value)}
-                className="w-full px-3 py-2 bg-parchment border border-stone-300 rounded-lg text-sm focus:ring-2 focus:ring-crimson outline-none"
+                className="w-full px-3 py-2 bg-parchment border border-gold rounded-lg text-sm focus:ring-2 focus:ring-crimson outline-none"
               >
                 {baseNodes.map((n) => (
                   <option key={n.id} value={n.id}>
@@ -321,9 +397,10 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
               </select>
             )}
 
-            {viewMode === 'ALL' && (
-              <div className="h-full flex items-center px-3 py-2 rounded-lg bg-parchment/60 border border-stone-200 text-xs text-stone-500">
-                Đang hiển thị {nodes.length} thành viên • {edges.length} liên kết
+            {scope === 'ALL' && (
+              <div className="h-full flex items-center px-3 py-2 rounded-lg bg-parchment/60 border border-stone-200 text-xs text-stone-600">
+                Đang hiển thị <strong className="mx-1 text-wood">{transformed.visibleMemberCount}</strong> thành viên
+                ({treeStyle === 'MAIN' ? 'chỉ Nam trực hệ' : 'đầy đủ cả Nam, Nữ & Vợ/Chồng'})
               </div>
             )}
           </div>
