@@ -1,10 +1,13 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ScrollText, KeyRound, User, Loader2 } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { ScrollText, KeyRound, User, Loader2, ArrowLeft, Eye } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 
 export default function LoginPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const intent = searchParams.get('intent');
+
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -16,21 +19,19 @@ export default function LoginPage() {
     setIsLoading(true);
 
     try {
-      // Gọi API POST /api/v1/auth/login/ mà Backend đã làm ở Task 2.1
       const response = await axiosClient.post('/auth/login/', {
         username,
         password,
       });
 
-      // Lưu Token vào Local Storage
       localStorage.setItem('access_token', response.data.access);
       localStorage.setItem('refresh_token', response.data.refresh);
-      
-      // Chuyển hướng vào trang chủ
-      navigate('/');
+
+      // Chuyển thẳng vào Phả Đồ của dòng họ sau khi đăng nhập
+      navigate('/tree');
     } catch (err: unknown) {
-        console.error(err);
-        setError('Tài khoản hoặc mật khẩu không chính xác. Xin thử lại.');
+      console.error(err);
+      setError('Tài khoản hoặc mật khẩu không chính xác. Xin thử lại.');
     } finally {
       setIsLoading(false);
     }
@@ -44,19 +45,27 @@ export default function LoginPage() {
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-parchment text-crimson mb-2 shadow-inner border-2 border-gold/50">
             <ScrollText className="w-8 h-8" />
           </div>
-          <h2 className="text-2xl font-serif font-bold text-parchment">Trần Đường Quán</h2>
+          <h2 className="text-2xl font-serif font-bold text-parchment">Gia Phả Dòng Họ</h2>
           <p className="text-sm text-gold mt-1 italic font-medium">Bảo vật truyền gia</p>
         </div>
 
         {/* Nửa dưới: Form nhập liệu */}
-        <div className="p-6 md:p-8">
+        <div className="p-6 md:p-8 space-y-5">
+          {intent === 'create' && (
+            <div className="p-3 bg-amber-50 text-wood text-xs rounded-lg border border-gold/70 leading-relaxed">
+              Hãy đăng nhập tài khoản để quản lý gia phả của bạn. Chức năng{' '}
+              <span className="font-semibold">Đăng ký tài khoản mới &amp; Khởi tạo dòng họ</span>{' '}
+              sẽ được mở ngay tại Task 5.4.
+            </div>
+          )}
+
           <form onSubmit={handleLogin} className="space-y-5">
             {error && (
               <div className="p-3 bg-red-50 text-red-700 text-sm rounded border border-red-200 text-center">
                 {error}
               </div>
             )}
-            
+
             <div className="space-y-1">
               <label className="text-sm font-bold text-wood flex items-center space-x-2">
                 <User className="w-4 h-4" />
@@ -99,6 +108,25 @@ export default function LoginPage() {
               )}
             </button>
           </form>
+
+          {/* Lối quay lại Trang giới thiệu hoặc Phả đồ mẫu */}
+          <div className="pt-4 border-t border-stone-100 flex items-center justify-between text-xs">
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1 text-wood hover:text-crimson font-medium"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Về Trang chủ</span>
+            </Link>
+
+            <Link
+              to="/demo"
+              className="inline-flex items-center gap-1 text-crimson hover:underline font-semibold"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Xem Phả đồ mẫu</span>
+            </Link>
+          </div>
         </div>
       </div>
     </div>

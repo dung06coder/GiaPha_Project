@@ -25,6 +25,11 @@ import {
 } from '../utils/treeFilters';
 
 interface TreeApiResponse {
+  clan?: {
+    id: number;
+    name: string;
+    is_demo: boolean;
+  } | null;
   nodes: FamilyMemberNode[];
   edges: Edge[];
 }
@@ -32,6 +37,10 @@ interface TreeApiResponse {
 interface BranchOption {
   id: number;
   name: string;
+}
+
+interface FamilyTreePageProps {
+  isDemo?: boolean;
 }
 
 const nodeTypes = {
@@ -45,7 +54,7 @@ const edgeTypes = {
 const NODE_WIDTH = 220;
 const NODE_HEIGHT = 96;
 
-function FamilyTreeCanvas() {
+function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
   const { setCenter, fitView } = useReactFlow();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -57,17 +66,17 @@ function FamilyTreeCanvas() {
   const [centerMemberId, setCenterMemberId] = useState<string>('');
 
   const { data: branches = [] } = useQuery<BranchOption[]>({
-    queryKey: ['branches'],
+    queryKey: ['branches', isDemo ? 'demo' : 'private'],
     queryFn: async () => {
-      const res = await axiosClient.get('/branches/');
+      const res = await axiosClient.get(isDemo ? '/branches/?demo=true' : '/branches/');
       return Array.isArray(res.data) ? res.data : res.data?.results || [];
     },
   });
 
   const { data, isLoading, isError } = useQuery<TreeApiResponse>({
-    queryKey: ['family-tree'],
+    queryKey: ['family-tree', isDemo ? 'demo' : 'private'],
     queryFn: async () => {
-      const res = await axiosClient.get('/tree/');
+      const res = await axiosClient.get(isDemo ? '/tree/?demo=true' : '/tree/');
       return res.data;
     },
   });
@@ -77,6 +86,7 @@ function FamilyTreeCanvas() {
     [branches]
   );
 
+  // Chuẩn hóa danh sách thành viên (nodes) và liên kết (edges) theo quy chuẩn DESIGN.md
   const { baseNodes, baseEdges } = useMemo(() => {
     const rawNodes: FamilyMemberNode[] = (data?.nodes || []).map((node) => ({
       ...node,
@@ -90,47 +100,39 @@ function FamilyTreeCanvas() {
     }));
 
     const validIds = new Set(rawNodes.map((n) => n.id));
-    const seenEdges = new Set<string>();
 
-    const rawEdges: Edge[] = [];
-    (data?.edges || []).forEach((edge) => {
-      if (!validIds.has(edge.source) || !validIds.has(edge.target)) return;
-      if (edge.source === edge.target) return;
+    const rawEdges: Edge[] = (data?.edges || [])
+      .filter((edge) => validIds.has(edge.source) && validIds.has(edge.target))
+      .map((edge) => {
+        const isSpouse =
+          edge.type === 'spouseEdge' ||
+          edge.id.startsWith('edge-h') ||
+          edge.id.startsWith('e-spouse-') ||
+          Boolean(edge.style?.strokeDasharray);
 
-      const isSpouse =
-        edge.type === 'spouseEdge' ||
-        edge.id.startsWith('edge-h') ||
-        Boolean(edge.style?.strokeDasharray);
+        if (isSpouse) {
+          // Đường nối Vợ - Chồng: nét đứt ngang màu đỏ hồng (#BE123C)
+          return {
+            ...edge,
+            type: 'spouseEdge',
+            sourceHandle: edge.sourceHandle || 'right',
+            targetHandle: edge.targetHandle || 'left',
+          };
+        }
 
-      const pairKey = isSpouse
-        ? `spouse:${[edge.source, edge.target].sort().join('_')}`
-        : `parent:${edge.source}->${edge.target}`;
-
-      if (seenEdges.has(pairKey)) return;
-      seenEdges.add(pairKey);
-
-      if (isSpouse) {
-        rawEdges.push({
-          ...edge,
-          type: 'spouseEdge',
-          sourceHandle: 'right',
-          targetHandle: 'left',
-        });
-      } else {
-        rawEdges.push({
+        // Đường nối Cha Mẹ -> Con: đường gấp khúc nét liền màu nâu xám (#78716C)
+        return {
           ...edge,
           type: 'smoothstep',
-          sourceHandle: 'bottom',
-          targetHandle: 'top',
-          animated: false,
+          sourceHandle: edge.sourceHandle || 'bottom',
+          targetHandle: edge.targetHandle || 'top',
           style: {
             stroke: '#78716C',
             strokeWidth: 2,
             ...edge.style,
           },
-        });
-      }
-    });
+        };
+      });
 
     return { baseNodes: rawNodes, baseEdges: rawEdges };
   }, [data, branchNameMap]);
@@ -143,6 +145,7 @@ function FamilyTreeCanvas() {
       .slice(0, 6);
   }, [baseNodes, searchQuery]);
 
+  // Áp dụng bộ lọc (Toàn bộ / Theo Chi / Cây cận huyết 3 đời trên - 3 đời dưới) + Layout
   const { nodes, edges } = useMemo(() => {
     let filtered = { nodes: baseNodes, edges: baseEdges };
 
@@ -205,6 +208,12 @@ function FamilyTreeCanvas() {
     }, 50);
   };
 
+  const clanTitle = data?.clan?.name
+    ? `Phả Đồ — ${data.clan.name}`
+    : isDemo
+      ? 'Phả Đồ Mẫu (Chế Độ Xem Thử)'
+      : 'Phả Đồ Dòng Họ';
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 bg-white p-4 rounded-xl shadow-sm border border-gold/40">
@@ -214,9 +223,11 @@ function FamilyTreeCanvas() {
               <GitFork className="w-6 h-6 text-crimson" />
             </div>
             <div>
-              <h2 className="text-xl font-serif font-bold text-wood">Phả Đồ Dòng Họ</h2>
+              <h2 className="text-xl font-serif font-bold text-wood">{clanTitle}</h2>
               <p className="text-xs text-stone-500">
-                Click vào thẻ thành viên để xem chi tiết tiểu sử và thêm nhanh Con / Vợ / Chồng
+                {isDemo
+                  ? 'Click vào từng thẻ thành viên để xem hồ sơ mẫu • Kéo thả hoặc cuộn chuột để phóng to/thu nhỏ'
+                  : 'Click vào thẻ thành viên để xem chi tiết tiểu sử và thêm nhanh Con / Vợ / Chồng'}
               </p>
             </div>
           </div>
@@ -231,6 +242,7 @@ function FamilyTreeCanvas() {
           </button>
         </div>
 
+        {/* Thanh Tìm kiếm & Bộ lọc */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-stone-100">
           <div className="relative">
             <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -318,6 +330,7 @@ function FamilyTreeCanvas() {
         </div>
       </div>
 
+      {/* Khung vẽ Sơ đồ Cây Gia Phả */}
       <div className="h-[620px] w-full rounded-xl border-2 border-gold/50 bg-parchment shadow-sm overflow-hidden">
         {isLoading && (
           <div className="h-full flex items-center justify-center text-wood text-sm">
@@ -326,7 +339,7 @@ function FamilyTreeCanvas() {
         )}
         {isError && (
           <div className="h-full flex items-center justify-center text-red-600 text-sm">
-            Không thể tải dữ liệu cây từ API /api/v1/tree/.
+            Không thể tải dữ liệu cây từ API {isDemo ? '/api/v1/tree/?demo=true' : '/api/v1/tree/'}.
           </div>
         )}
         {!isLoading && !isError && (
@@ -345,43 +358,52 @@ function FamilyTreeCanvas() {
         )}
       </div>
 
+      {/* Slide-over Drawer chi tiết thành viên */}
       <MemberDetailDrawer
         memberId={selectedDrawerMemberId}
         onClose={() => setSelectedDrawerMemberId(null)}
         onSelectMember={(nextId) => setSelectedDrawerMemberId(nextId)}
         allNodes={baseNodes}
         allEdges={baseEdges}
-        onEditFullMember={(memberDetail) => {
-          setEditingFullMember({
-            id: memberDetail.id,
-            full_name: memberDetail.full_name,
-            alias_name: memberDetail.alias_name,
-            gender: memberDetail.gender,
-            generation: memberDetail.generation,
-            branch: memberDetail.branch,
-            birth_order: memberDetail.birth_order,
-            is_alive: memberDetail.is_alive,
-            birth_date_solar: memberDetail.birth_date_solar,
-            biography: memberDetail.biography,
-          });
-        }}
+        isDemo={isDemo}
+        onEditFullMember={
+          isDemo
+            ? undefined
+            : (memberDetail) => {
+                setEditingFullMember({
+                  id: memberDetail.id,
+                  full_name: memberDetail.full_name,
+                  alias_name: memberDetail.alias_name,
+                  gender: memberDetail.gender,
+                  generation: memberDetail.generation,
+                  branch: memberDetail.branch,
+                  birth_order: memberDetail.birth_order,
+                  is_alive: memberDetail.is_alive,
+                  birth_date_solar: memberDetail.birth_date_solar,
+                  biography: memberDetail.biography,
+                });
+              }
+        }
       />
 
-      <MemberModal
-        key={editingFullMember ? `drawer-edit-${editingFullMember.id}` : 'drawer-edit-closed'}
-        isOpen={Boolean(editingFullMember)}
-        onClose={() => setEditingFullMember(null)}
-        editingMember={editingFullMember}
-        branches={branches}
-      />
+      {/* Modal chỉnh sửa đầy đủ — chỉ hoạt động ở dòng họ thật */}
+      {!isDemo && (
+        <MemberModal
+          key={editingFullMember ? `drawer-edit-${editingFullMember.id}` : 'drawer-edit-closed'}
+          isOpen={Boolean(editingFullMember)}
+          onClose={() => setEditingFullMember(null)}
+          editingMember={editingFullMember}
+          branches={branches}
+        />
+      )}
     </div>
   );
 }
 
-export default function FamilyTreePage() {
+export default function FamilyTreePage({ isDemo = false }: FamilyTreePageProps) {
   return (
     <ReactFlowProvider>
-      <FamilyTreeCanvas />
+      <FamilyTreeCanvas isDemo={isDemo} />
     </ReactFlowProvider>
   );
 }

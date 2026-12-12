@@ -10,31 +10,39 @@ const axiosClient = axios.create({
   },
 });
 
-// Interceptor Request: Tự động đính kèm Token trước khi gửi đi
+const PUBLIC_PATHS = ['/', '/demo', '/login', '/register', '/join'];
+
+
+// Interceptor Request: Chỉ đính kèm JWT cho request thật, bỏ qua khi gọi chế độ Demo
 axiosClient.interceptors.request.use(
   (config) => {
+    const requestUrl = config.url || '';
+    const isDemoRequest =
+      requestUrl.includes('demo=true') ||
+      Boolean(config.params && (config.params as Record<string, unknown>).demo === true);
+
     const token = localStorage.getItem('access_token');
-    if (token) {
+    if (token && !isDemoRequest) {
       config.headers.Authorization = `Bearer ${token}`;
     }
     return config;
   },
-  (error) => {
-    return Promise.reject(error);
-  }
+  (error) => Promise.reject(error)
 );
 
-// Interceptor Response: Xử lý khi Token hết hạn (Lỗi 401)
+// Interceptor Response: Xử lý khi Token hết hạn (401) nhưng không phá trang công khai
 axiosClient.interceptors.response.use(
-  (response) => {
-    return response;
-  },
+ (response) => response,
   (error) => {
     if (error.response && error.response.status === 401) {
-      // Nếu Backend báo lỗi 401 (Hết hạn hoặc sai token), xóa token cũ và đẩy về trang Đăng nhập
       localStorage.removeItem('access_token');
       localStorage.removeItem('refresh_token');
-      window.location.href = '/login';
+
+      const currentPath = window.location.pathname;
+      const isOnPublicPath = PUBLIC_PATHS.includes(currentPath);
+      if (!isOnPublicPath) {
+        window.location.href = '/login';
+      }
     }
     return Promise.reject(error);
   }
