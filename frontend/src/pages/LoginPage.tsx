@@ -1,12 +1,16 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { ScrollText, KeyRound, User, Loader2, ArrowLeft, Eye } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 
 export default function LoginPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
-  const intent = searchParams.get('intent');
+
+  const codeFromUrl = searchParams.get('code') || '';
+  const pendingCode = codeFromUrl || sessionStorage.getItem('pending_invite_code') || '';
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -20,15 +24,22 @@ export default function LoginPage() {
 
     try {
       const response = await axiosClient.post('/auth/login/', {
-        username,
+        username: username.trim(),
         password,
       });
 
       localStorage.setItem('access_token', response.data.access);
       localStorage.setItem('refresh_token', response.data.refresh);
+      queryClient.clear();
 
-      // Chuyển thẳng vào Phả Đồ của dòng họ sau khi đăng nhập
-      navigate('/tree');
+      // Vào /tree để ProtectedRoute tự rẽ nhánh (/tree, /onboarding hoặc /pending-approval)
+      if (pendingCode) {
+        navigate(`/onboarding?tab=join&code=${encodeURIComponent(pendingCode)}`, {
+          replace: true,
+        });
+      } else {
+        navigate('/tree', { replace: true });
+      }
     } catch (err: unknown) {
       console.error(err);
       setError('Tài khoản hoặc mật khẩu không chính xác. Xin thử lại.');
@@ -39,8 +50,8 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-screen bg-parchment flex flex-col items-center justify-center p-4">
-      <div className="max-w-md w-full bg-white rounded-xl shadow-lg overflow-hidden border border-gold/40">
-        {/* Nửa trên: Header trang Đăng nhập */}
+      <div className="max-w-md w-full bg-white rounded-xl shadow-lg overflow-hidden border border-gold/50">
+        {/* Header trang Đăng nhập */}
         <div className="bg-crimson p-6 text-center border-b-[6px] border-gold relative">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-parchment text-crimson mb-2 shadow-inner border-2 border-gold/50">
             <ScrollText className="w-8 h-8" />
@@ -49,13 +60,12 @@ export default function LoginPage() {
           <p className="text-sm text-gold mt-1 italic font-medium">Bảo vật truyền gia</p>
         </div>
 
-        {/* Nửa dưới: Form nhập liệu */}
+        {/* Form nhập liệu */}
         <div className="p-6 md:p-8 space-y-5">
-          {intent === 'create' && (
-            <div className="p-3 bg-amber-50 text-wood text-xs rounded-lg border border-gold/70 leading-relaxed">
-              Hãy đăng nhập tài khoản để quản lý gia phả của bạn. Chức năng{' '}
-              <span className="font-semibold">Đăng ký tài khoản mới &amp; Khởi tạo dòng họ</span>{' '}
-              sẽ được mở ngay tại Task 5.4.
+          {pendingCode && (
+            <div className="p-3 bg-amber-50 text-wood text-xs rounded-lg border border-gold leading-relaxed">
+              Đăng nhập xong hệ thống sẽ tự điền sẵn mã mời{' '}
+              <span className="font-bold text-crimson">{pendingCode}</span> cho bạn.
             </div>
           )}
 
@@ -109,7 +119,16 @@ export default function LoginPage() {
             </button>
           </form>
 
-          {/* Lối quay lại Trang giới thiệu hoặc Phả đồ mẫu */}
+          <p className="text-center text-xs text-stone-600">
+            Chưa có tài khoản dòng họ?{' '}
+            <Link
+              to={pendingCode ? `/register?code=${encodeURIComponent(pendingCode)}` : '/register'}
+              className="font-bold text-crimson hover:underline"
+            >
+              Đăng ký ngay
+            </Link>
+          </p>
+
           <div className="pt-4 border-t border-stone-100 flex items-center justify-between text-xs">
             <Link
               to="/"

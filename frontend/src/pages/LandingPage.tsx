@@ -128,7 +128,7 @@ export default function LandingPage() {
           {/* 3 Nút CTA cốt lõi của Task 5.3 */}
           <div className="mt-9 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3.5 max-w-3xl mx-auto">
             <Link
-              to={isLoggedIn ? '/tree' : '/login?intent=create'}
+              to={isLoggedIn ? '/tree' : '/register?intent=create'}
               className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-crimson hover:bg-crimson/90 text-white font-semibold text-sm shadow-md border-2 border-gold/80 transition-all"
             >
               <PlusCircle className="w-5 h-5 text-gold shrink-0" />

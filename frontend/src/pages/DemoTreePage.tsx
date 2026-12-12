@@ -29,7 +29,7 @@ export default function DemoTreePage() {
 
           <div className="flex items-center gap-2 shrink-0">
             <Link
-              to={isLoggedIn ? '/tree' : '/login?intent=create'}
+              to={isLoggedIn ? '/tree' : '/register?intent=create'}
               className="hidden md:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 border border-gold/60 text-xs font-semibold transition-colors"
             >
               <PlusCircle className="w-4 h-4 text-gold" />
@@ -65,7 +65,7 @@ export default function DemoTreePage() {
           </div>
 
           <Link
-            to={isLoggedIn ? '/tree' : '/login?intent=create'}
+            to={isLoggedIn ? '/tree' : '/register?intent=create'}
             className="inline-flex items-center justify-center px-3.5 py-2 rounded-lg bg-crimson hover:bg-crimson/90 text-white text-xs font-semibold shrink-0 transition-colors"
           >
             Bắt đầu tạo gia phả riêng
@@ -80,5 +80,5 @@ export default function DemoTreePage() {
         &copy; {new Date().getFullYear()} Nền tảng Số hóa Gia Phả Dòng Họ — Chế độ Trải nghiệm Mẫu.
       </footer>
     </div>
-  );
+  );    
 }
