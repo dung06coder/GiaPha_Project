@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   LogOut,
   BookHeart,
@@ -8,14 +8,49 @@ import {
   ArrowLeftRight,
   Calendar,
   UserCircle2,
+  ShieldCheck,
 } from 'lucide-react';
+import axiosClient from '../api/axiosClient';
 import { ROLE_LABELS, useCurrentUser } from '../hooks/useCurrentUser';
+import { useEffect } from 'react';
+
 
 export default function MainLayout() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { data: currentUser } = useCurrentUser();
 
+  const isAdminOrEditor =
+    currentUser?.role === 'ADMIN' || currentUser?.role === 'EDITOR';
+
+  const { data: pendingCount = 0 } = useQuery<number>({
+    queryKey: ['clan-pending-count'],
+    enabled: Boolean(isAdminOrEditor),
+    refetchInterval: 30000,
+    queryFn: async () => {
+      const res = await axiosClient.get('/clans/members/?status=PENDING');
+      const list = Array.isArray(res.data) ? res.data : res.data?.results || [];
+      return list.length;
+    },
+  });
+
+  useEffect(() => {
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.key === 'access_token') {
+        queryClient.clear();
+        if (!event.newValue) {
+          navigate('/login', { replace: true });
+        } else {
+          window.location.reload();
+        }
+      }
+    };
+
+    window.addEventListener('storage', handleStorageChange);
+    return () => window.removeEventListener('storage', handleStorageChange);
+  }, [navigate, queryClient]);
+
+  
   const handleLogout = () => {
     localStorage.removeItem('access_token');
     localStorage.removeItem('refresh_token');
@@ -53,7 +88,7 @@ export default function MainLayout() {
               </div>
             </div>
 
-            {/* Menu điều hướng 4 phân hệ */}
+            {/* Menu điều hướng các phân hệ */}
             <nav className="flex items-center gap-1.5 flex-wrap">
               <NavLink to="/tree" className={navLinkClass}>
                 <GitFork className="w-4 h-4" />
@@ -71,6 +106,18 @@ export default function MainLayout() {
                 <Calendar className="w-4 h-4" />
                 <span>Giỗ &amp; Phả Ký</span>
               </NavLink>
+
+              {isAdminOrEditor && (
+                <NavLink to="/clan-settings" className={navLinkClass}>
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Quản trị họ</span>
+                  {pendingCount > 0 && (
+                    <span className="ml-1 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold border border-white/70">
+                      {pendingCount}
+                    </span>
+                  )}
+                </NavLink>
+              )}
             </nav>
           </div>
 
@@ -109,4 +156,5 @@ export default function MainLayout() {
       </footer>
     </div>
   );
+  
 }

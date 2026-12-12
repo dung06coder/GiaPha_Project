@@ -11,6 +11,7 @@ import MembersPage from './pages/MembersPage';
 import FamilyTreePage from './pages/FamilyTreePage';
 import RelationshipPage from './pages/RelationshipPage';
 import EventsHistoryPage from './pages/EventsHistoryPage';
+import ClanSettingsPage from './pages/ClanSettingsPage';
 import { useCurrentUser } from './hooks/useCurrentUser';
 
 /** Chỉ yêu cầu đã đăng nhập (dùng cho /onboarding và /pending-approval) */
@@ -122,6 +123,11 @@ function App() {
           <Route path="/members" element={<MembersPage />} />
           <Route path="/relationship" element={<RelationshipPage />} />
           <Route path="/events-history" element={<EventsHistoryPage />} />
+          <Route path="/tree" element={<FamilyTreePage />} />
+          <Route path="/members" element={<MembersPage />} />
+          <Route path="/relationship" element={<RelationshipPage />} />
+          <Route path="/events-history" element={<EventsHistoryPage />} />
+          <Route path="/clan-settings" element={<ClanSettingsPage />} />
         </Route>
 
         {/* Đường dẫn lạ quay về Trang giới thiệu */}
