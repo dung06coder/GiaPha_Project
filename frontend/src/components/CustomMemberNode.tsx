@@ -4,6 +4,7 @@ import { User } from 'lucide-react';
 import type { FamilyMemberNode } from '../utils/treeLayout';
 
 function CustomMemberNode({ data, selected }: NodeProps<FamilyMemberNode>) {
+  const variant = data.variant || 'horizontal';
   const isHighlighted = Boolean(data.isHighlighted);
   const isAncestorSpine = Boolean(data.isAncestorSpine);
   const isRootFocus = Boolean(data.isRootFocus);
@@ -24,19 +25,90 @@ function CustomMemberNode({ data, selected }: NodeProps<FamilyMemberNode>) {
           ? 'bg-white border-crimson ring-2 ring-gold/70'
           : 'bg-white border-gold/80 hover:border-crimson';
 
+  const genderDotClass =
+    data.gender === 'MALE'
+      ? 'bg-sky-600'
+      : data.gender === 'FEMALE'
+        ? 'bg-rose-600'
+        : 'bg-stone-500';
+
+  // BIẾN THỂ 1: THẺ DỌC THU GỌN (64px x 148px — ẩn ảnh đại diện cho các đời dưới / cây lớn)
+  if (variant === 'vertical') {
+    return (
+      <div
+        title={`${data.full_name} (Đời ${data.generation} • ${statusText})`}
+        className={`w-[64px] h-[148px] rounded-xl px-1.5 py-2 shadow-sm border-2 transition-all flex flex-col items-center justify-between text-center ${cardStyle}`}
+      >
+        <Handle
+          type="target"
+          position={Position.Top}
+          id="top"
+          className="!w-2 !h-2 !bg-wood !border-white"
+        />
+        <Handle
+          type="source"
+          position={Position.Right}
+          id="right"
+          className="!w-1.5 !h-1.5 !opacity-0"
+        />
+        <Handle
+          type="target"
+          position={Position.Left}
+          id="left"
+          className="!w-1.5 !h-1.5 !opacity-0"
+        />
+
+        {/* Dải đầu thẻ: chấm giới tính + trạng thái còn sống/đã mất */}
+        <div className="flex items-center justify-center gap-1 shrink-0">
+          <span
+            className={`w-2 h-2 rounded-full ${genderDotClass}`}
+            title={data.gender === 'MALE' ? 'Nam' : data.gender === 'FEMALE' ? 'Nữ' : 'Khác'}
+          />
+          <span
+            className={`w-2 h-2 rounded-full ${
+              data.is_alive ? 'bg-emerald-500' : 'bg-stone-400'
+            }`}
+            title={data.is_alive ? 'Còn sống' : 'Đã mất'}
+          />
+        </div>
+
+        {/* Họ tên xếp gọn nhiều dòng trong khung dọc */}
+        <p className="font-serif font-bold text-[11px] leading-[1.2] text-stone-900 break-words line-clamp-5 w-full overflow-hidden">
+          {data.full_name}
+        </p>
+
+        {/* Nhãn đời gọn ở chân thẻ */}
+        <span
+          className={`text-[9px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+            isRootFocus
+              ? 'bg-crimson text-white'
+              : 'bg-parchment text-wood border border-gold/50'
+          }`}
+        >
+          Đ{data.generation}
+        </span>
+
+        <Handle
+          type="source"
+          position={Position.Bottom}
+          id="bottom"
+          className="!w-2 !h-2 !bg-wood !border-white"
+        />
+      </div>
+    );
+  }
+
+  // BIẾN THỂ 2: THẺ NGANG ĐẦY ĐỦ (220px x 96px — có ảnh đại diện tròn cho các cụ đời trên / cây nhỏ)
   return (
     <div
       className={`w-[220px] min-h-[96px] rounded-xl px-3 py-2.5 shadow-md border-2 transition-all flex items-center ${cardStyle}`}
     >
-      {/* Điểm nối từ đời trên xuống */}
       <Handle
         type="target"
         position={Position.Top}
         id="top"
         className="!w-2 !h-2 !bg-wood !border-white"
       />
-
-      {/* Giữ 2 Handle ngang tương thích với các đường nối mở rộng */}
       <Handle
         type="source"
         position={Position.Right}
@@ -92,7 +164,6 @@ function CustomMemberNode({ data, selected }: NodeProps<FamilyMemberNode>) {
         </div>
       </div>
 
-      {/* Điểm nối xuống móc chữ U cặp đôi hoặc trực tiếp xuống con */}
       <Handle
         type="source"
         position={Position.Bottom}

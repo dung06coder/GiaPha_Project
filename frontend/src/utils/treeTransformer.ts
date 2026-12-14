@@ -4,11 +4,13 @@ import {
   type CoupleAnchorNode,
   type FamilyMemberNode,
   type FamilyUnit,
+  type MemberNodeVariant,
   type TreeGraphNode,
 } from './treeLayout';
 
 export type TreeScope = 'ALL' | 'ROOTED' | 'BRANCH' | 'BLOODLINE';
 export type TreeRenderStyle = 'MAIN' | 'FULL';
+export type CardDensityMode = 'AUTO' | 'HORIZONTAL' | 'VERTICAL';
 
 export interface BranchInfo {
   id: number;
@@ -25,6 +27,7 @@ interface MarriageRecord {
 export interface TransformTreeOptions {
   scope: TreeScope;
   style: TreeRenderStyle;
+  cardDensityMode?: CardDensityMode;
   rootMemberId?: string | null;
   branchId?: number | null;
   branches: BranchInfo[];
@@ -37,7 +40,8 @@ export interface TransformedTreeResult {
   visibleMemberCount: number;
   activeRootName: string | null;
   activeBranchName: string | null;
-  maleBloodlineMemberIds: string[]; // <--- SỬA: Danh sách Nam huyết thống trực hệ cho Cây chính
+  maleBloodlineMemberIds: string[];
+  verticalNodeCount: number;
 }
 
 function isRawSpouseEdge(edge: Edge): boolean {
@@ -51,7 +55,7 @@ function isRawSpouseEdge(edge: Edge): boolean {
 
 /**
  * Biến đổi dữ liệu thô { nodes, edges } từ API /api/v1/tree/ thành đồ thị chuẩn
- * cho cả 4 chế độ hiển thị Phả đồ và chạy qua bố cục FamilyUnit.
+ * cho 4 chế độ hiển thị Phả đồ (Task 6.1) + Hiển thị thích ứng thẻ Ngang/Dọc (Task 6.2).
  */
 export function buildTreeByMode(
   rawNodes: FamilyMemberNode[],
@@ -65,10 +69,12 @@ export function buildTreeByMode(
       visibleMemberCount: 0,
       activeRootName: null,
       activeBranchName: null,
-      maleBloodlineMemberIds: [], // <--- SỬA
+      maleBloodlineMemberIds: [],
+      verticalNodeCount: 0,
     };
   }
 
+  const cardDensityMode: CardDensityMode = options.cardDensityMode || 'AUTO';
   const nodeMap = new Map<string, FamilyMemberNode>(rawNodes.map((n) => [n.id, n]));
 
   // 1. Trích xuất danh sách hôn nhân (kèm marriage_order) & quan hệ cha-mẹ-con
@@ -178,7 +184,6 @@ export function buildTreeByMode(
     }
   });
 
-  // <--- SỬA: Tập Nam giới thuộc huyết thống trực hệ (dùng cho Cây chính)
   const isMaleBloodline = (id: string): boolean => {
     const node = nodeMap.get(id);
     return Boolean(node && !externalSpouseIds.has(id) && node.data.gender === 'MALE');
@@ -188,7 +193,6 @@ export function buildTreeByMode(
     .filter((n) => isMaleBloodline(n.id))
     .map((n) => n.id);
 
-  // Duyệt xuôi hậu duệ (nếu maleOnly = true thì chỉ bám theo nhánh Nam trực hệ)
   const collectDescendants = (startId: string, maleOnly = false): Set<string> => {
     const visited = new Set<string>([startId]);
     const queue: string[] = [startId];
@@ -214,7 +218,6 @@ export function buildTreeByMode(
   let activeBranchName: string | null = null;
 
   if (options.scope === 'ROOTED') {
-    // <--- SỬA: Cây chính chỉ cho gốc là Nam trực hệ; Cây đầy đủ cho phép chọn tất cả mọi người
     let chosenRoot: string;
     if (options.style === 'MAIN') {
       const fallbackMaleRoot = maleBloodlineMemberIds[0] || rawNodes[0].id;
@@ -367,7 +370,7 @@ export function buildTreeByMode(
     rawNodes.forEach((n) => visibleIds.add(n.id));
   }
 
-  // 4. <--- SỬA: Với Chế độ 1 (Cây chính), chỉ giữ Nam giới thuộc huyết thống trực hệ
+  // 4. Với Chế độ 1 (Cây chính): chỉ giữ Nam giới thuộc huyết thống trực hệ
   if (options.style === 'MAIN') {
     const maleOnlySet = new Set<string>();
     visibleIds.forEach((id) => {
@@ -378,17 +381,54 @@ export function buildTreeByMode(
     visibleIds = maleOnlySet;
   }
 
-  const visibleMembers: FamilyMemberNode[] = rawNodes
-    .filter((n) => visibleIds.has(n.id))
-    .map((n) => ({
+  // 4B. Tính biến thể hiển thị thẻ Ngang / Dọc thích ứng (Task 6.2)
+  const filteredRawMembers = rawNodes.filter((n) => visibleIds.has(n.id));
+  const minVisibleGen =
+    filteredRawMembers.length > 0
+      ? Math.min(...filteredRawMembers.map((n) => Math.max(1, Number(n.data.generation) || 1)))
+      : 1;
+
+  const countByGen = new Map<number, number>();
+  filteredRawMembers.forEach((n) => {
+    const g = Math.max(1, Number(n.data.generation) || 1);
+    countByGen.set(g, (countByGen.get(g) || 0) + 1);
+  });
+
+  const isLargeTree = filteredRawMembers.length > 25;
+  let verticalNodeCount = 0;
+
+  const resolveVariant = (node: FamilyMemberNode): MemberNodeVariant => {
+    if (cardDensityMode === 'HORIZONTAL') return 'horizontal';
+    if (cardDensityMode === 'VERTICAL') {
+      return ancestorSpineIds.has(node.id) ? 'horizontal' : 'vertical';
+    }
+
+    // Chế độ AUTO: <= 25 người & hàng <= 8 người HOẶC 3 đời trên cùng -> thẻ ngang; từ đời 4 trở xuống khi cây lớn/đông -> thẻ dọc
+    const gen = Math.max(1, Number(node.data.generation) || 1);
+    const relativeDepth = gen - minVisibleGen;
+    const isCrowdedRow = (countByGen.get(gen) || 0) > 8;
+
+    if (!ancestorSpineIds.has(node.id) && relativeDepth >= 3 && (isLargeTree || isCrowdedRow)) {
+      return 'vertical';
+    }
+    return 'horizontal';
+  };
+
+  const visibleMembers: FamilyMemberNode[] = filteredRawMembers.map((n) => {
+    const variant = resolveVariant(n);
+    if (variant === 'vertical') verticalNodeCount += 1;
+
+    return {
       ...n,
       type: 'customMemberNode',
       data: {
         ...n.data,
+        variant,
         isAncestorSpine: ancestorSpineIds.has(n.id),
         isRootFocus: Boolean(activeRootId && n.id === activeRootId && options.scope !== 'ALL'),
       },
-    }));
+    };
+  });
 
   const visibleMemberMap = new Map<string, FamilyMemberNode>(
     visibleMembers.map((n) => [n.id, n])
@@ -455,7 +495,8 @@ export function buildTreeByMode(
       visibleMemberCount: visibleMembers.length,
       activeRootName,
       activeBranchName,
-      maleBloodlineMemberIds, // <--- SỬA
+      maleBloodlineMemberIds,
+      verticalNodeCount,
     };
   }
 
@@ -637,6 +678,7 @@ export function buildTreeByMode(
     visibleMemberCount: visibleMembers.length,
     activeRootName,
     activeBranchName,
-    maleBloodlineMemberIds, // <--- SỬA
+    maleBloodlineMemberIds,
+    verticalNodeCount,
   };
 }

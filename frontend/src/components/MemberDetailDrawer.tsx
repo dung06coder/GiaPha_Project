@@ -87,7 +87,6 @@ export default function MemberDetailDrawer({
     },
   });
 
-  // Suy ra danh sách Vợ/Chồng và Con cái trực tiếp từ dữ liệu đồ thị hiện có
   const nodeMap = new Map<string, FamilyMemberNode>(allNodes.map((n) => [n.id, n]));
 
   const spouses: FamilyMemberNode[] = [];
@@ -132,7 +131,6 @@ export default function MemberDetailDrawer({
     setFormError(null);
   };
 
-  // Mutation Thêm nhanh Con
   const addChildMutation = useMutation({
     mutationFn: async () => {
       if (!member) return;
@@ -169,7 +167,6 @@ export default function MemberDetailDrawer({
     },
   });
 
-  // Mutation Thêm nhanh Vợ / Chồng (tạo Member + tạo Marriage)
   const addSpouseMutation = useMutation({
     mutationFn: async () => {
       if (!member) return;
@@ -226,10 +223,9 @@ export default function MemberDetailDrawer({
   const isSubmitting = addChildMutation.isPending || addSpouseMutation.isPending;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]">
-      <div className="flex-1" onClick={onClose} />
-
-      <aside className="w-full max-w-md bg-parchment border-l-4 border-gold shadow-2xl h-full flex flex-col overflow-hidden">
+    /* Chuyển ngăn kéo sang cạnh TRÁI màn hình (justify-start) theo Task 6.2 */
+    <div className="fixed inset-0 z-50 flex justify-start bg-black/40 backdrop-blur-[1px]">
+      <aside className="w-full max-w-md bg-parchment border-r-4 border-gold shadow-2xl h-full flex flex-col overflow-hidden">
         {/* Header Drawer */}
         <div className="bg-crimson text-parchment px-5 py-4 flex items-center justify-between border-b-2 border-gold">
           <div className="min-w-0">
@@ -266,9 +262,9 @@ export default function MemberDetailDrawer({
 
           {member && (
             <>
-              {/* Thẻ tóm tắt đầu hồ sơ */}
+              {/* Thẻ tóm tắt đầu hồ sơ với ảnh chân dung cỡ lớn */}
               <div className="bg-white rounded-xl p-4 border border-gold/60 shadow-sm flex items-center gap-4">
-                <div className="w-16 h-16 rounded-full border-2 border-gold bg-parchment flex items-center justify-center overflow-hidden shrink-0">
+                <div className="w-20 h-20 rounded-full border-2 border-gold bg-parchment flex items-center justify-center overflow-hidden shrink-0 shadow-sm">
                   {member.avatar_url ? (
                     <img
                       src={member.avatar_url}
@@ -276,7 +272,7 @@ export default function MemberDetailDrawer({
                       className="w-full h-full object-cover"
                     />
                   ) : (
-                    <User className="w-8 h-8 text-crimson" />
+                    <User className="w-10 h-10 text-crimson" />
                   )}
                 </div>
 
@@ -310,7 +306,6 @@ export default function MemberDetailDrawer({
                 </div>
               </div>
 
-              {/* Chế độ Demo chỉ đọc vs Chế độ Dòng họ thật */}
               {isDemo ? (
                 <div className="rounded-xl bg-amber-50 border border-gold/70 p-3.5 flex items-start gap-2.5 text-xs text-wood">
                   <ShieldCheck className="w-4 h-4 text-crimson shrink-0 mt-0.5" />
@@ -514,7 +509,9 @@ export default function MemberDetailDrawer({
                     <p>
                       <span className="font-semibold">Ngày sinh (DL):</span>{' '}
                       {member.birth_date_solar ||
-                        (isDemo && member.is_alive ? 'Ẩn để bảo mật người còn sống' : 'Chưa cập nhật')}
+                        (isDemo && member.is_alive
+                          ? 'Ẩn để bảo mật người còn sống'
+                          : 'Chưa cập nhật')}
                     </p>
                     {!member.is_alive && (
                       <p>
@@ -644,6 +641,9 @@ export default function MemberDetailDrawer({
           )}
         </div>
       </aside>
+
+      {/* Vùng bấm bên phải để đóng Drawer */}
+      <div className="flex-1" onClick={onClose} />
     </div>
   );
 }

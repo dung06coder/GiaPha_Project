@@ -10,4 +10,10 @@
   h1, h2, h3, h4, .font-traditional {
     @apply font-serif;
   }
+  .react-flow,
+.react-flow__background {
+  --xy-background-color: #FDFBF7 !important;
+  --xy-background-color-default: #FDFBF7 !important;
+  background-color: #FDFBF7 !important;
+}
 }
