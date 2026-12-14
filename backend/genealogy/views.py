@@ -34,7 +34,7 @@ from .serializers import (
     MarriageSerializer,
     EventSerializer,
 )
-from .utils import calculate_relationship
+from .utils import analyze_relationship
 
 
 def get_active_clan(request):
@@ -613,13 +613,19 @@ class RelationshipView(APIView):
     def get(self, request):
         active_clan = get_active_clan(request)
         if not active_clan:
-            return Response({'error': 'Không xác định được dòng họ hợp lệ.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response(
+                {'error': 'Không xác định được dòng họ hợp lệ.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         person_a_id = request.query_params.get('person_a')
         person_b_id = request.query_params.get('person_b')
 
         if not person_a_id or not person_b_id:
-            return Response({'error': 'Thiếu tham số person_a hoặc person_b'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {'error': 'Thiếu tham số person_a hoặc person_b'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
             member_a = Member.objects.get(id=person_a_id, clan=active_clan)
@@ -630,15 +636,24 @@ class RelationshipView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        term_a_calls_b = calculate_relationship(person_a_id, person_b_id)
-        term_b_calls_a = calculate_relationship(person_b_id, person_a_id)
+        analysis_a_to_b = analyze_relationship(member_a.id, member_b.id)
+        analysis_b_to_a = analyze_relationship(member_b.id, member_a.id)
 
         return Response({
+            'person_a_id': member_a.id,
+            'person_b_id': member_b.id,
             'person_a': member_a.full_name,
             'person_b': member_b.full_name,
             'lca_logic': {
-                'person_a_calls_b': term_a_calls_b,
-                'person_b_calls_a': term_b_calls_a,
-                'message': f"Theo vai vế, {member_a.full_name} gọi {member_b.full_name} là {term_a_calls_b}.",
+                'person_a_calls_b': analysis_a_to_b['term'],
+                'person_b_calls_a': analysis_b_to_a['term'],
+                'message': (
+                    f"Theo vai vế, {member_a.full_name} gọi "
+                    f"{member_b.full_name} là {analysis_a_to_b['term']}."
+                ),
+                'lca_id': analysis_a_to_b['lca_id'],
+                'lca_name': analysis_a_to_b['lca_name'],
+                'path_node_ids': analysis_a_to_b['path_node_ids'],
+                'path_edge_pairs': analysis_a_to_b['path_edge_pairs'],
             },
         })

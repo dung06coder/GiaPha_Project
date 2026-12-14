@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   ReactFlow,
@@ -22,6 +23,9 @@ import {
   Lock,
   Unlock,
   LayoutGrid,
+  ArrowLeftRight,
+  X,
+  Sparkles,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import CustomMemberNode from '../components/CustomMemberNode';
@@ -32,7 +36,9 @@ import MemberModal, { type MemberItem } from '../components/MemberModal';
 import {
   getMemberNodeDimensions,
   recalculateCoupleAnchors,
+  type CoupleAnchorNode,
   type FamilyMemberNode,
+  type RelationHighlightRole,
   type TreeGraphNode,
 } from '../utils/treeLayout';
 import {
@@ -54,6 +60,22 @@ interface TreeApiResponse {
   edges: Edge[];
 }
 
+interface CompareRelationshipResponse {
+  person_a_id?: number;
+  person_b_id?: number;
+  person_a: string;
+  person_b: string;
+  lca_logic: {
+    person_a_calls_b: string;
+    person_b_calls_a: string;
+    message: string;
+    lca_id?: number | null;
+    lca_name?: string | null;
+    path_node_ids?: number[];
+    path_edge_pairs?: Array<[number, number]>;
+  };
+}
+
 interface FamilyTreePageProps {
   isDemo?: boolean;
 }
@@ -61,6 +83,10 @@ interface FamilyTreePageProps {
 interface ManualDragState {
   layoutKey: string;
   positions: Record<string, { x: number; y: number }>;
+}
+
+function makeUndirectedPairKey(a: string, b: string): string {
+  return a < b ? `${a}_${b}` : `${b}_${a}`;
 }
 
 /** Điểm neo ẩn (1x1px) đặt dưới trung điểm cặp Cha–Mẹ để nối khung chữ U và thả dây xuống con */
@@ -95,6 +121,11 @@ const edgeTypes = {
 
 function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
   const { setCenter, fitView } = useReactFlow();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const compareA = searchParams.get('compare_a') || '';
+  const compareB = searchParams.get('compare_b') || '';
+  const isCompareMode = Boolean(compareA && compareB);
 
   // Trạng thái tìm kiếm + điều hướng bàn phím (Task 6.2)
   const [searchQuery, setSearchQuery] = useState('');
@@ -137,6 +168,23 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
     },
   });
 
+  // Gọi API LCA khi đang ở chế độ Xem đường nối quan hệ (?compare_a=...&compare_b=...)
+  const { data: compareData, isLoading: isLoadingCompare } =
+    useQuery<CompareRelationshipResponse>({
+      queryKey: ['tree-compare-relationship', compareA, compareB, isDemo ? 'demo' : 'private'],
+      enabled: isCompareMode,
+      queryFn: async () => {
+        const res = await axiosClient.get('/members/relationship/', {
+          params: {
+            person_a: compareA,
+            person_b: compareB,
+            ...(isDemo ? { demo: true } : {}),
+          },
+        });
+        return res.data;
+      },
+    });
+
   const branchNameMap = useMemo(
     () => new Map<number, string>(branches.map((b) => [b.id, b.name])),
     [branches]
@@ -170,11 +218,15 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
     return { baseNodes: rawNodes, baseEdges: rawEdges };
   }, [data, branchNameMap]);
 
+  // Khi đang xem đường nối quan hệ, tự động mở Toàn bộ + Cây đầy đủ để không bỏ sót thành viên trên tuyến
+  const effectiveScope: TreeScope = isCompareMode ? 'ALL' : scope;
+  const effectiveTreeStyle: TreeRenderStyle = isCompareMode ? 'FULL' : treeStyle;
+
   // Chạy đường ống biến đổi 4 chế độ + bố cục FamilyUnit + biến thể thẻ Ngang/Dọc
   const transformed = useMemo(() => {
     return buildTreeByMode(baseNodes, baseEdges, {
-      scope,
-      style: treeStyle,
+      scope: effectiveScope,
+      style: effectiveTreeStyle,
       cardDensityMode,
       rootMemberId: rootMemberId || null,
       branchId: selectedBranchId ? Number(selectedBranchId) : null,
@@ -184,8 +236,8 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
   }, [
     baseNodes,
     baseEdges,
-    scope,
-    treeStyle,
+    effectiveScope,
+    effectiveTreeStyle,
     cardDensityMode,
     rootMemberId,
     selectedBranchId,
@@ -193,10 +245,120 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
     centerMemberId,
   ]);
 
-  const edges = transformed.edges;
+  // Tập node & cạnh thuộc tuyến quan hệ LCA (Task 6.3)
+  const comparePathInfo = useMemo(() => {
+    const rawIds = compareData?.lca_logic.path_node_ids || [];
+    const rawPairs = compareData?.lca_logic.path_edge_pairs || [];
 
-  // Khóa định danh cấu hình layout hiện tại: khi đổi chế độ hoặc bấm Sắp xếp lại, tọa độ kéo tay tự reset
-  const layoutKey = `${scope}|${treeStyle}|${cardDensityMode}|${rootMemberId}|${selectedBranchId}|${centerMemberId}|${transformed.visibleMemberCount}|${relayoutNonce}`;
+    const pathNodeIds = rawIds.map((id) => String(id));
+    const pathNodeSet = new Set<string>(pathNodeIds);
+    const pairSet = new Set<string>(
+      rawPairs.map(([u, v]) => makeUndirectedPairKey(String(u), String(v)))
+    );
+    const lcaId =
+      compareData?.lca_logic.lca_id !== null && compareData?.lca_logic.lca_id !== undefined
+        ? String(compareData.lca_logic.lca_id)
+        : null;
+
+    return {
+      hasActivePath: isCompareMode && pathNodeIds.length > 0,
+      pathNodeIds,
+      pathNodeSet,
+      pairSet,
+      lcaId,
+    };
+  }, [isCompareMode, compareData]);
+
+  // Ánh xạ highlight cạnh (bao gồm Edge Bridging qua điểm neo coupleAnchor)
+  const flowEdges: Edge[] = useMemo(() => {
+    if (!comparePathInfo.hasActivePath) {
+      return transformed.edges;
+    }
+
+    const anchorMap = new Map<string, CoupleAnchorNode>();
+    transformed.nodes.forEach((n) => {
+      if (n.type === 'coupleAnchor') {
+        anchorMap.set(n.id, n);
+      }
+    });
+
+    // Bước 1: Tìm các cạnh trực tiếp & các nhánh chữ U cần tô sáng
+    const highlightedEdgeIds = new Set<string>();
+    const highlightedBrackets = new Set<string>(); // key: `${parentId}->${anchorId}`
+
+    // Kiểm tra các cặp hôn nhân nằm trực tiếp trên tuyến (VD: A là cháu, B là vợ cụ Tổ)
+    anchorMap.forEach((anchor, anchorId) => {
+      const couplePairKey = makeUndirectedPairKey(
+        anchor.data.leftNodeId,
+        anchor.data.rightNodeId
+      );
+      if (comparePathInfo.pairSet.has(couplePairKey)) {
+        highlightedBrackets.add(`${anchor.data.leftNodeId}->${anchorId}`);
+        highlightedBrackets.add(`${anchor.data.rightNodeId}->${anchorId}`);
+      }
+    });
+
+    // Kiểm tra cạnh nối cha/mẹ -> con (cả cạnh thẳng lẫn cạnh qua coupleAnchor)
+    transformed.edges.forEach((edge) => {
+      const directKey = makeUndirectedPairKey(edge.source, edge.target);
+      if (comparePathInfo.pairSet.has(directKey)) {
+        highlightedEdgeIds.add(edge.id);
+        return;
+      }
+
+      const sourceAnchor = anchorMap.get(edge.source);
+      if (sourceAnchor) {
+        const leftMatch = comparePathInfo.pairSet.has(
+          makeUndirectedPairKey(sourceAnchor.data.leftNodeId, edge.target)
+        );
+        const rightMatch = comparePathInfo.pairSet.has(
+          makeUndirectedPairKey(sourceAnchor.data.rightNodeId, edge.target)
+        );
+
+        if (leftMatch || rightMatch) {
+          highlightedEdgeIds.add(edge.id);
+          if (leftMatch) {
+            highlightedBrackets.add(`${sourceAnchor.data.leftNodeId}->${sourceAnchor.id}`);
+          }
+          if (rightMatch) {
+            highlightedBrackets.add(`${sourceAnchor.data.rightNodeId}->${sourceAnchor.id}`);
+          }
+        }
+      }
+    });
+
+    // Bước 2: Gắn style nổi bật cho tuyến quan hệ và làm mờ nhẹ các cạnh còn lại
+    return transformed.edges.map((edge) => {
+      const isBracketHighlighted = highlightedBrackets.has(`${edge.source}->${edge.target}`);
+      const isHighlighted = highlightedEdgeIds.has(edge.id) || isBracketHighlighted;
+
+      if (isHighlighted) {
+        return {
+          ...edge,
+          animated: true,
+          zIndex: 20,
+          style: {
+            ...edge.style,
+            stroke: '#DC2626',
+            strokeWidth: 4,
+            opacity: 1,
+          },
+        };
+      }
+
+      return {
+        ...edge,
+        animated: false,
+        style: {
+          ...edge.style,
+          opacity: 0.22,
+        },
+      };
+    });
+  }, [transformed.edges, transformed.nodes, comparePathInfo]);
+
+  // Khóa định danh cấu hình layout hiện tại
+  const layoutKey = `${effectiveScope}|${effectiveTreeStyle}|${cardDensityMode}|${rootMemberId}|${selectedBranchId}|${centerMemberId}|${transformed.visibleMemberCount}|${relayoutNonce}`;
 
   const activeManualPositions = useMemo(
     () => (dragState.layoutKey === layoutKey ? dragState.positions : {}),
@@ -205,12 +367,29 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
 
   const hasManualDrag = Object.keys(activeManualPositions).length > 0;
 
-  // Gộp tọa độ layout tự động + tọa độ kéo tay + trạng thái highlight hoàn toàn bằng useMemo (0 setState trong useEffect)
+  // Gộp tọa độ layout tự động + kéo tay + highlight tìm kiếm + highlight tuyến LCA (0 setState trong useEffect)
   const flowNodes: TreeGraphNode[] = useMemo(() => {
     const merged: TreeGraphNode[] = transformed.nodes.map((n) => {
       if (n.type !== 'customMemberNode') return n;
       const manualPos = activeManualPositions[n.id];
       const shouldHighlight = n.id === highlightedNodeId || n.id === selectedDrawerMemberId;
+
+      let relationRole: RelationHighlightRole | null = null;
+      let isDimmed = false;
+
+      if (comparePathInfo.hasActivePath) {
+        if (n.id === compareA) {
+          relationRole = 'A';
+        } else if (n.id === compareB) {
+          relationRole = 'B';
+        } else if (comparePathInfo.lcaId && n.id === comparePathInfo.lcaId) {
+          relationRole = 'LCA';
+        } else if (comparePathInfo.pathNodeSet.has(n.id)) {
+          relationRole = 'PATH';
+        } else {
+          isDimmed = true;
+        }
+      }
 
       return {
         ...n,
@@ -218,6 +397,8 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
         data: {
           ...n.data,
           isHighlighted: shouldHighlight,
+          relationRole,
+          isDimmed,
         },
       };
     });
@@ -229,9 +410,12 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
     hasManualDrag,
     highlightedNodeId,
     selectedDrawerMemberId,
+    comparePathInfo,
+    compareA,
+    compareB,
   ]);
 
-  // Bắt sự kiện kéo thả thẻ khi đã mở khóa vị trí (không cần applyNodeChanges)
+  // Cập nhật tọa độ kéo tay qua onNodeDrag / onNodeDragStop
   const handleNodeDragPosition = useCallback(
     (draggedNode: TreeGraphNode) => {
       if (draggedNode.type !== 'customMemberNode') return;
@@ -249,23 +433,33 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
     [layoutKey]
   );
 
-  // Tự động căn giữa vừa khung hình khi đổi chế độ xem hoặc bấm Sắp xếp lại tự động
+  // Tự động căn khung hình: ưu tiên zoom vừa trọn tuyến quan hệ LCA nếu đang so sánh
   useEffect(() => {
     if (transformed.nodes.length === 0) return;
+
     const timer = setTimeout(() => {
-      fitView({ duration: 400, padding: 0.18 });
-    }, 70);
+      if (comparePathInfo.hasActivePath) {
+        fitView({
+          nodes: comparePathInfo.pathNodeIds.map((id) => ({ id })),
+          duration: 550,
+          padding: 0.35,
+        });
+      } else {
+        fitView({ duration: 400, padding: 0.18 });
+      }
+    }, 90);
+
     return () => clearTimeout(timer);
-  }, [layoutKey, fitView, transformed.nodes.length]);
+  }, [layoutKey, fitView, transformed.nodes.length, comparePathInfo]);
 
   // Cây chính chỉ cho chọn Nam trực hệ; Cây đầy đủ cho phép chọn tất cả mọi người
   const rootCandidateNodes = useMemo(() => {
-    if (treeStyle === 'MAIN') {
+    if (effectiveTreeStyle === 'MAIN') {
       const allowedSet = new Set(transformed.maleBloodlineMemberIds);
       return baseNodes.filter((n) => allowedSet.has(n.id));
     }
     return baseNodes;
-  }, [baseNodes, treeStyle, transformed.maleBloodlineMemberIds]);
+  }, [baseNodes, effectiveTreeStyle, transformed.maleBloodlineMemberIds]);
 
   const activeRootSelectValue = rootCandidateNodes.some((n) => n.id === rootMemberId)
     ? rootMemberId
@@ -289,7 +483,6 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
       ? Math.min(activeSuggestionIndex, searchSuggestions.length - 1)
       : 0;
 
-  // Tự cuộn mục gợi ý đang chọn vào vùng nhìn thấy khi bấm ArrowDown / ArrowUp
   useEffect(() => {
     if (!isSearchOpen || searchSuggestions.length === 0) return;
     suggestionRefs.current[safeActiveSuggestionIndex]?.scrollIntoView({
@@ -341,12 +534,30 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
     }
   };
 
+  const handleCloseCompareMode = () => {
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('compare_a');
+    nextParams.delete('compare_b');
+    setSearchParams(nextParams);
+  };
+
+  const handleSwapCompareMode = () => {
+    if (!compareA || !compareB) return;
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('compare_a', compareB);
+    nextParams.set('compare_b', compareA);
+    setSearchParams(nextParams);
+  };
+
   const handleAutoRelayout = () => {
     setDragState({ layoutKey: '', positions: {} });
     setRelayoutNonce((prev) => prev + 1);
   };
 
   const handleResetFilters = () => {
+    if (isCompareMode) {
+      handleCloseCompareMode();
+    }
     setScope('ALL');
     setTreeStyle('FULL');
     setCardDensityMode('AUTO');
@@ -369,6 +580,74 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
 
   return (
     <div className="space-y-4">
+      {/* Thanh giải thích đường nối quan hệ 2 người (chỉ hiện khi vào từ nút "Xem trên Phả Đồ") */}
+      {isCompareMode && (
+        <div className="bg-amber-50 border-2 border-crimson/70 rounded-xl p-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-lg bg-crimson text-gold shrink-0 mt-0.5">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-serif font-bold text-crimson text-base">
+                  Đang Tô Sáng Tuyến Quan Hệ Trên Phả Đồ
+                </h3>
+                {compareData?.lca_logic.lca_name && (
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500 text-white">
+                    Tổ tiên chung (LCA): {compareData.lca_logic.lca_name}
+                  </span>
+                )}
+              </div>
+
+              {isLoadingCompare ? (
+                <p className="text-xs text-wood">Đang truy vết đường nối quan hệ...</p>
+              ) : compareData ? (
+                <div className="text-xs sm:text-sm text-wood flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span>
+                    <strong className="text-crimson">{compareData.person_a}</strong> gọi{' '}
+                    <strong>{compareData.person_b}</strong> là{' '}
+                    <span className="font-bold text-crimson underline">
+                      {compareData.lca_logic.person_a_calls_b}
+                    </span>
+                  </span>
+                  <span className="hidden sm:inline text-gold">•</span>
+                  <span>
+                    <strong>{compareData.person_b}</strong> gọi{' '}
+                    <strong className="text-crimson">{compareData.person_a}</strong> là{' '}
+                    <span className="font-bold text-wood underline">
+                      {compareData.lca_logic.person_b_calls_a}
+                    </span>
+                  </span>
+                </div>
+              ) : (
+                <p className="text-xs text-red-600">
+                  Không tìm thấy đường nối quan hệ giữa 2 thành viên này.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleSwapCompareMode}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-parchment border border-gold text-wood text-xs font-semibold transition-colors"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5 text-crimson" />
+              <span>Đảo chiều A ↔ B</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCloseCompareMode}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-crimson hover:bg-crimson/90 text-white text-xs font-semibold transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Đóng so sánh</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Thanh tiêu đề & Bộ điều khiển Phả đồ */}
       <div className="flex flex-col gap-3 bg-white p-4 rounded-xl shadow-sm border border-gold/50">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -379,7 +658,7 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
             <div>
               <h2 className="text-xl font-serif font-bold text-wood">{clanTitle}</h2>
               <p className="text-xs text-stone-500">
-                {treeStyle === 'MAIN'
+                {effectiveTreeStyle === 'MAIN'
                   ? 'Chế độ Cây chính: Chỉ hiển thị Nam giới thuộc huyết thống trực hệ'
                   : 'Chế độ Cây đầy đủ: Cặp Cha–Mẹ liền khối nối dưới • Bấm vào thẻ để xem ảnh & hồ sơ bên trái'}
               </p>
@@ -391,9 +670,10 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
             <div className="inline-flex rounded-lg bg-parchment p-1 border border-gold/60">
               <button
                 type="button"
+                disabled={isCompareMode}
                 onClick={() => setTreeStyle('MAIN')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                  treeStyle === 'MAIN'
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors disabled:opacity-50 ${
+                  effectiveTreeStyle === 'MAIN'
                     ? 'bg-crimson text-white shadow-sm'
                     : 'text-wood hover:bg-white/70'
                 }`}
@@ -403,9 +683,10 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
               </button>
               <button
                 type="button"
+                disabled={isCompareMode}
                 onClick={() => setTreeStyle('FULL')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                  treeStyle === 'FULL'
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors disabled:opacity-50 ${
+                  effectiveTreeStyle === 'FULL'
                     ? 'bg-crimson text-white shadow-sm'
                     : 'text-wood hover:bg-white/70'
                 }`}
@@ -442,7 +723,7 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
               ))}
             </div>
 
-            {/* Công tắc Khóa / Mở kéo thả vị trí node (mặc định KHÓA) */}
+            {/* Công tắc Khóa / Mở kéo thả vị trí node */}
             <button
               type="button"
               onClick={() => setIsDragUnlocked((prev) => !prev)}
@@ -470,7 +751,6 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
               )}
             </button>
 
-            {/* Nút Sắp xếp lại tự động (nổi bật khi người dùng đã kéo thủ công) */}
             <button
               type="button"
               onClick={handleAutoRelayout}
@@ -498,7 +778,6 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
 
         {/* Trục 2: Tìm kiếm không dấu + Phạm vi dữ liệu + Điều kiện phụ */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-stone-100">
-          {/* Ô tìm kiếm hỗ trợ không dấu & phím mũi tên / Enter / Esc */}
           <div className="relative">
             <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -566,10 +845,10 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
             )}
           </div>
 
-          {/* Chọn Phạm vi hiển thị */}
           <div>
             <select
-              value={scope}
+              disabled={isCompareMode}
+              value={effectiveScope}
               onChange={(e) => {
                 const nextScope = e.target.value as TreeScope;
                 setScope(nextScope);
@@ -583,7 +862,7 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
                   setCenterMemberId(baseNodes[0].id);
                 }
               }}
-              className="w-full px-3 py-2 bg-parchment border border-stone-300 rounded-lg text-sm focus:ring-2 focus:ring-crimson outline-none"
+              className="w-full px-3 py-2 bg-parchment border border-stone-300 rounded-lg text-sm focus:ring-2 focus:ring-crimson outline-none disabled:opacity-60"
             >
               <option value="ALL">Phạm vi: Toàn bộ dòng họ</option>
               <option value="ROOTED">Phạm vi: Chọn 1 người làm gốc</option>
@@ -592,9 +871,8 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
             </select>
           </div>
 
-          {/* Ô chọn tham số phụ theo Phạm vi */}
           <div>
-            {scope === 'ROOTED' && (
+            {effectiveScope === 'ROOTED' && (
               <select
                 value={activeRootSelectValue}
                 onChange={(e) => setRootMemberId(e.target.value)}
@@ -608,7 +886,7 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
               </select>
             )}
 
-            {scope === 'BRANCH' && (
+            {effectiveScope === 'BRANCH' && (
               <select
                 value={selectedBranchId}
                 onChange={(e) => setSelectedBranchId(e.target.value)}
@@ -623,7 +901,7 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
               </select>
             )}
 
-            {scope === 'BLOODLINE' && (
+            {effectiveScope === 'BLOODLINE' && (
               <select
                 value={centerMemberId || baseNodes[0]?.id || ''}
                 onChange={(e) => setCenterMemberId(e.target.value)}
@@ -637,12 +915,14 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
               </select>
             )}
 
-            {scope === 'ALL' && (
+            {effectiveScope === 'ALL' && (
               <div className="h-full flex items-center px-3 py-2 rounded-lg bg-parchment/60 border border-stone-200 text-xs text-stone-600">
                 Đang hiển thị <strong className="mx-1 text-wood">{transformed.visibleMemberCount}</strong> thành viên
-                {transformed.verticalNodeCount > 0
-                  ? ` (${transformed.verticalNodeCount} thẻ thu gọn dọc)`
-                  : ` (${treeStyle === 'MAIN' ? 'chỉ Nam trực hệ' : 'đầy đủ'})`}
+                {comparePathInfo.hasActivePath
+                  ? ` • Tuyến quan hệ gồm ${comparePathInfo.pathNodeIds.length} người`
+                  : transformed.verticalNodeCount > 0
+                    ? ` (${transformed.verticalNodeCount} thẻ thu gọn dọc)`
+                    : ` (${effectiveTreeStyle === 'MAIN' ? 'chỉ Nam trực hệ' : 'đầy đủ'})`}
               </div>
             )}
           </div>
@@ -670,7 +950,7 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
         {!isLoading && !isError && (
           <ReactFlow
             nodes={flowNodes}
-            edges={edges}
+            edges={flowEdges}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
             onNodeDrag={(_, node) => handleNodeDragPosition(node)}
@@ -679,7 +959,6 @@ function FamilyTreeCanvas({ isDemo = false }: FamilyTreePageProps) {
             nodesDraggable={isDragUnlocked}
             panOnDrag
             fitView
-           
             style={{ backgroundColor: '#FDFBF7' }}
           >
             <Background bgColor="#FDFBF7" gap={20} color="#D6CFC2" />

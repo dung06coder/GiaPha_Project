@@ -8,6 +8,8 @@ function CustomMemberNode({ data, selected }: NodeProps<FamilyMemberNode>) {
   const isHighlighted = Boolean(data.isHighlighted);
   const isAncestorSpine = Boolean(data.isAncestorSpine);
   const isRootFocus = Boolean(data.isRootFocus);
+  const relationRole = data.relationRole || null;
+  const isDimmed = Boolean(data.isDimmed);
 
   const statusText = data.is_alive
     ? 'Còn sống'
@@ -15,15 +17,40 @@ function CustomMemberNode({ data, selected }: NodeProps<FamilyMemberNode>) {
       ? `${data.birth_year || '?'} - ${data.death_year || '?'}`
       : 'Đã mất';
 
-  const cardStyle = isHighlighted
-    ? 'bg-amber-50 border-crimson ring-4 ring-gold shadow-lg scale-[1.03]'
-    : isRootFocus
-      ? 'bg-amber-50/90 border-crimson ring-2 ring-gold/80 shadow-md'
-      : isAncestorSpine
-        ? 'bg-parchment/90 border-stone-400 border-dashed opacity-75 hover:opacity-100'
-        : selected
-          ? 'bg-white border-crimson ring-2 ring-gold/70'
-          : 'bg-white border-gold/80 hover:border-crimson';
+  const relationBadgeText =
+    relationRole === 'A'
+      ? 'Người A'
+      : relationRole === 'B'
+        ? 'Người B'
+        : relationRole === 'LCA'
+          ? 'Tổ tiên chung'
+          : null;
+
+  const relationBadgeClass =
+    relationRole === 'A'
+      ? 'bg-crimson text-white'
+      : relationRole === 'B'
+        ? 'bg-wood text-gold'
+        : 'bg-amber-500 text-white';
+
+  const cardStyle =
+    relationRole === 'A' || relationRole === 'B'
+      ? 'bg-amber-50 border-crimson ring-4 ring-crimson/40 shadow-xl scale-[1.04]'
+      : relationRole === 'LCA'
+        ? 'bg-amber-100 border-amber-600 ring-4 ring-gold shadow-xl scale-[1.04]'
+        : relationRole === 'PATH'
+          ? 'bg-amber-50/95 border-crimson ring-2 ring-gold shadow-md'
+          : isDimmed
+            ? 'bg-white border-stone-300 opacity-35 hover:opacity-100'
+            : isHighlighted
+              ? 'bg-amber-50 border-crimson ring-4 ring-gold shadow-lg scale-[1.03]'
+              : isRootFocus
+                ? 'bg-amber-50/90 border-crimson ring-2 ring-gold/80 shadow-md'
+                : isAncestorSpine
+                  ? 'bg-parchment/90 border-stone-400 border-dashed opacity-75 hover:opacity-100'
+                  : selected
+                    ? 'bg-white border-crimson ring-2 ring-gold/70'
+                    : 'bg-white border-gold/80 hover:border-crimson';
 
   const genderDotClass =
     data.gender === 'MALE'
@@ -32,7 +59,7 @@ function CustomMemberNode({ data, selected }: NodeProps<FamilyMemberNode>) {
         ? 'bg-rose-600'
         : 'bg-stone-500';
 
-  // BIẾN THỂ 1: THẺ DỌC THU GỌN (64px x 148px — ẩn ảnh đại diện cho các đời dưới / cây lớn)
+  // BIẾN THỂ 1: THẺ DỌC THU GỌN (64px x 148px)
   if (variant === 'vertical') {
     return (
       <div
@@ -58,29 +85,34 @@ function CustomMemberNode({ data, selected }: NodeProps<FamilyMemberNode>) {
           className="!w-1.5 !h-1.5 !opacity-0"
         />
 
-        {/* Dải đầu thẻ: chấm giới tính + trạng thái còn sống/đã mất */}
-        <div className="flex items-center justify-center gap-1 shrink-0">
+        {relationBadgeText ? (
           <span
-            className={`w-2 h-2 rounded-full ${genderDotClass}`}
-            title={data.gender === 'MALE' ? 'Nam' : data.gender === 'FEMALE' ? 'Nữ' : 'Khác'}
-          />
-          <span
-            className={`w-2 h-2 rounded-full ${
-              data.is_alive ? 'bg-emerald-500' : 'bg-stone-400'
-            }`}
-            title={data.is_alive ? 'Còn sống' : 'Đã mất'}
-          />
-        </div>
+            className={`text-[8px] font-bold px-1 py-0.5 rounded leading-none shrink-0 ${relationBadgeClass}`}
+          >
+            {relationRole === 'LCA' ? 'LCA' : relationRole}
+          </span>
+        ) : (
+          <div className="flex items-center justify-center gap-1 shrink-0">
+            <span
+              className={`w-2 h-2 rounded-full ${genderDotClass}`}
+              title={data.gender === 'MALE' ? 'Nam' : data.gender === 'FEMALE' ? 'Nữ' : 'Khác'}
+            />
+            <span
+              className={`w-2 h-2 rounded-full ${
+                data.is_alive ? 'bg-emerald-500' : 'bg-stone-400'
+              }`}
+              title={data.is_alive ? 'Còn sống' : 'Đã mất'}
+            />
+          </div>
+        )}
 
-        {/* Họ tên xếp gọn nhiều dòng trong khung dọc */}
         <p className="font-serif font-bold text-[11px] leading-[1.2] text-stone-900 break-words line-clamp-5 w-full overflow-hidden">
           {data.full_name}
         </p>
 
-        {/* Nhãn đời gọn ở chân thẻ */}
         <span
           className={`text-[9px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-            isRootFocus
+            isRootFocus || relationRole === 'A' || relationRole === 'B'
               ? 'bg-crimson text-white'
               : 'bg-parchment text-wood border border-gold/50'
           }`}
@@ -98,7 +130,7 @@ function CustomMemberNode({ data, selected }: NodeProps<FamilyMemberNode>) {
     );
   }
 
-  // BIẾN THỂ 2: THẺ NGANG ĐẦY ĐỦ (220px x 96px — có ảnh đại diện tròn cho các cụ đời trên / cây nhỏ)
+  // BIẾN THỂ 2: THẺ NGANG ĐẦY ĐỦ (220px x 96px)
   return (
     <div
       className={`w-[220px] min-h-[96px] rounded-xl px-3 py-2.5 shadow-md border-2 transition-all flex items-center ${cardStyle}`}
@@ -137,17 +169,24 @@ function CustomMemberNode({ data, selected }: NodeProps<FamilyMemberNode>) {
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1 flex-wrap mb-0.5">
-            {isAncestorSpine && (
+            {relationBadgeText && (
+              <span
+                className={`inline-block text-[10px] font-bold px-1.5 py-0.5 rounded ${relationBadgeClass}`}
+              >
+                {relationBadgeText}
+              </span>
+            )}
+            {isAncestorSpine && !relationBadgeText && (
               <span className="inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded bg-stone-200 text-stone-700">
                 Trục tổ tiên
               </span>
             )}
-            {isRootFocus && (
+            {isRootFocus && !relationBadgeText && (
               <span className="inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded bg-crimson text-white">
                 Gốc đang xem
               </span>
             )}
-            {!isAncestorSpine && data.branch_name && (
+            {!isAncestorSpine && !relationBadgeText && data.branch_name && (
               <span className="inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-amber-50 text-wood border-gold/50 truncate max-w-full">
                 {data.branch_name}
               </span>

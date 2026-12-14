@@ -2,7 +2,7 @@ import dagre from 'dagre';
 import { Position, type Edge, type Node } from '@xyflow/react';
 
 export type MemberNodeVariant = 'horizontal' | 'vertical';
-
+export type RelationHighlightRole = 'A' | 'B' | 'LCA' | 'PATH';
 export interface MemberNodeData extends Record<string, unknown> {
   id?: number;
   full_name: string;
@@ -24,6 +24,8 @@ export interface MemberNodeData extends Record<string, unknown> {
   isHighlighted?: boolean;
   isAncestorSpine?: boolean;
   isRootFocus?: boolean;
+  relationRole?: RelationHighlightRole | null; 
+  isDimmed?: boolean;
 }
 
 export interface CoupleAnchorData extends Record<string, unknown> {

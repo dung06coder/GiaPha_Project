@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeftRight, Users, Sparkles, AlertCircle } from 'lucide-react';
+import { ArrowLeftRight, Users, Sparkles, AlertCircle, GitFork } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 
 interface MemberOption {
@@ -11,16 +12,23 @@ interface MemberOption {
 }
 
 interface RelationshipResponse {
+  person_a_id?: number;
+  person_b_id?: number;
   person_a: string;
   person_b: string;
   lca_logic: {
     person_a_calls_b: string;
     person_b_calls_a: string;
     message: string;
+    lca_id?: number | null;
+    lca_name?: string | null;
+    path_node_ids?: number[];
+    path_edge_pairs?: Array<[number, number]>;
   };
 }
 
 export default function RelationshipPage() {
+  const navigate = useNavigate();
   const [personA, setPersonA] = useState<string>('');
   const [personB, setPersonB] = useState<string>('');
   const [submittedPair, setSubmittedPair] = useState<{ a: string; b: string } | null>(null);
@@ -65,6 +73,17 @@ export default function RelationshipPage() {
     }
   };
 
+  const handleViewOnTree = () => {
+    if (!submittedPair) return;
+    navigate(
+      `/tree?compare_a=${encodeURIComponent(submittedPair.a)}&compare_b=${encodeURIComponent(
+        submittedPair.b
+      )}`
+    );
+  };
+
+  const pathLength = result?.lca_logic.path_node_ids?.length || 0;
+
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       {/* Tiêu đề trang */}
@@ -77,7 +96,7 @@ export default function RelationshipPage() {
             Tra Cứu Quan Hệ &amp; Xưng Hô
           </h2>
           <p className="text-sm text-stone-500 italic">
-            Tìm Tổ tiên chung gần nhất (LCA) và xác định vai vế xưng hô chuẩn trong dòng họ
+            Tìm Tổ tiên chung gần nhất (LCA), xác định vai vế và xem trực tiếp đường nối trên Phả Đồ
           </p>
         </div>
       </div>
@@ -158,8 +177,13 @@ export default function RelationshipPage() {
 
       {result && !isCalculating && (
         <div className="bg-white rounded-xl border-2 border-gold shadow-md overflow-hidden">
-          <div className="bg-crimson text-parchment px-5 py-3 border-b-2 border-gold">
+          <div className="bg-crimson text-parchment px-5 py-3 border-b-2 border-gold flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-serif font-bold text-base">Kết Quả Phân Tích Vai Vế</h3>
+            {result.lca_logic.lca_name && (
+              <span className="text-xs px-2.5 py-1 rounded-full bg-white/15 border border-gold/60 text-gold font-medium">
+                Tổ tiên chung (LCA): {result.lca_logic.lca_name}
+              </span>
+            )}
           </div>
 
           <div className="p-6 space-y-5">
@@ -188,6 +212,24 @@ export default function RelationshipPage() {
                 </p>
               </div>
             </div>
+
+            {/* Nút Xem trực tiếp đường nối trên Phả Đồ (Task 6.3) */}
+            {pathLength > 0 && submittedPair && (
+              <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-stone-100">
+                <p className="text-xs text-stone-500">
+                  Tìm thấy tuyến kết nối qua <strong className="text-wood">{pathLength}</strong>{' '}
+                  thành viên trên phả hệ.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleViewOnTree}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-wood hover:bg-wood/90 text-parchment px-5 py-2.5 rounded-lg text-sm font-semibold shadow-sm border border-gold transition-colors"
+                >
+                  <GitFork className="w-4 h-4 text-gold" />
+                  <span>Xem đường nối trên Phả Đồ</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
