@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
-from .models import Clan, Branch, Member, Marriage, Event, User
+from .models import Clan, Branch, Member, Marriage, Event, User, MergeRequest, MergeToken
 
 
 @admin.register(Clan)
@@ -46,3 +46,16 @@ class UserAdmin(BaseUserAdmin):
     )
     list_display = ('username', 'email', 'clan', 'role', 'membership_status', 'managed_branch', 'is_staff')
     list_filter = ('clan', 'role', 'membership_status', 'is_staff', 'is_superuser')
+
+@admin.register(MergeToken)
+class MergeTokenAdmin(admin.ModelAdmin):
+    list_display = ('id', 'token_prefix', 'clan', 'anchor_member', 'is_used', 'expires_at', 'created_by')
+    list_filter = ('is_used', 'clan')
+    search_fields = ('token_prefix', 'note', 'anchor_member__full_name')
+
+
+@admin.register(MergeRequest)
+class MergeRequestAdmin(admin.ModelAdmin):
+    list_display = ('id', 'target_clan', 'anchor_member', 'source_label', 'status', 'submitted_by', 'created_at')
+    list_filter = ('status', 'target_clan')
+    search_fields = ('source_label', 'note')

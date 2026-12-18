@@ -1,5 +1,8 @@
 import secrets
+import hashlib
+import uuid
 import string
+from django.utils import timezone
 from django.conf import settings
 from django.db import models
 from django.contrib.auth.models import AbstractUser
@@ -12,6 +15,18 @@ def generate_invite_code():
     random_part = ''.join(secrets.choice(alphabet) for _ in range(6))
     return f"GP-{random_part}"
 
+def generate_merge_token_raw():
+    """Sinh mã ghép nối ngẫu nhiên cường độ cao dạng MRG-XXXX-XXXX."""
+    alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'  # Bỏ 0/O, 1/I để tránh gõ nhầm
+    part1 = ''.join(secrets.choice(alphabet) for _ in range(4))
+    part2 = ''.join(secrets.choice(alphabet) for _ in range(4))
+    return f"MRG-{part1}-{part2}"
+
+
+def hash_merge_token(raw_token: str) -> str:
+    """Băm SHA-256 mã ghép nối trước khi lưu hoặc tra cứu trong MySQL."""
+    normalized = (raw_token or '').strip().upper()
+    return hashlib.sha256(normalized.encode('utf-8')).hexdigest()
 
 class Clan(models.Model):
     name = models.CharField(max_length=200, verbose_name="Tên Dòng họ")
@@ -68,6 +83,14 @@ class Branch(models.Model):
         blank=True,
         related_name='founded_branches',
         verbose_name="Thủy tổ Chi/Phái"
+    )
+    parent_branch = models.ForeignKey(
+        'self',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='sub_branches',
+        verbose_name="Chi/Phái cấp trên",
     )
 
     class Meta:
@@ -167,7 +190,12 @@ class Member(models.Model):
     biography = models.TextField(
         null=True, blank=True, verbose_name="Tiểu sử / Công đức"
     )
-
+    sync_uuid = models.UUIDField(
+        default=uuid.uuid4,
+        editable=False,
+        db_index=True,
+        verbose_name="Mã đồng bộ vĩnh viễn",
+    )
     class Meta:
         db_table = 'members'
         verbose_name = 'Thành viên'
@@ -222,7 +250,12 @@ class Marriage(models.Model):
         default=StatusChoices.MARRIED,
         verbose_name="Trạng thái hôn nhân"
     )
-
+    sync_uuid = models.UUIDField(
+        default=uuid.uuid4,
+        editable=False,
+        db_index=True,
+        verbose_name="Mã đồng bộ vĩnh viễn",
+    )
     class Meta:
         db_table = 'marriages'
         verbose_name = 'Quan hệ Hôn nhân'
@@ -358,3 +391,164 @@ class User(AbstractUser):
 
     def __str__(self):
         return f"{self.username} ({self.role})"
+
+class MergeToken(models.Model):
+    """Mã ghép nối nhánh chuyên biệt dùng 1 lần, khóa chặt vào 1 Điểm Neo (Anchor Member)."""
+    clan = models.ForeignKey(
+        Clan,
+        on_delete=models.CASCADE,
+        related_name='merge_tokens',
+        verbose_name="Dòng họ gốc nhận nhánh",
+    )
+    anchor_member = models.ForeignKey(
+        Member,
+        on_delete=models.CASCADE,
+        related_name='merge_tokens',
+        verbose_name="Điểm Neo trên cây gốc",
+    )
+    token_hash = models.CharField(
+        max_length=64,
+        unique=True,
+        db_index=True,
+        verbose_name="Mã băm SHA-256",
+    )
+    token_prefix = models.CharField(
+        max_length=20,
+        verbose_name="Tiền tố hiển thị (đã che)",
+    )
+    note = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        verbose_name="Ghi chú cấp mã",
+    )
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='created_merge_tokens',
+        verbose_name="Người khởi tạo mã",
+    )
+    expires_at = models.DateTimeField(verbose_name="Thời điểm hết hạn")
+    is_used = models.BooleanField(default=False, verbose_name="Đã sử dụng")
+    used_at = models.DateTimeField(null=True, blank=True, verbose_name="Thời điểm sử dụng")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="Ngày tạo")
+
+    class Meta:
+        db_table = 'merge_tokens'
+        verbose_name = 'Mã Ghép Nối Nhánh'
+        verbose_name_plural = 'Danh sách Mã Ghép Nối Nhánh'
+        ordering = ['-created_at']
+
+    @property
+    def is_expired(self):
+        return timezone.now() >= self.expires_at
+
+    @property
+    def is_valid(self):
+        return (not self.is_used) and (not self.is_expired)
+
+    def __str__(self):
+        return f"{self.token_prefix} -> {self.anchor_member.full_name} ({self.clan.name})"
+
+
+class MergeRequest(models.Model):
+    """Yêu cầu ghép nối & bản nháp so sánh khác biệt (Diff) chờ Admin duyệt chốt Bản chính."""
+    class StatusChoices(models.TextChoices):
+        PENDING = 'PENDING', 'Chờ đối chiếu & duyệt'
+        MERGED = 'MERGED', 'Đã hợp nhất vào Bản chính'
+        REJECTED = 'REJECTED', 'Đã từ chối'
+
+    target_clan = models.ForeignKey(
+        Clan,
+        on_delete=models.CASCADE,
+        related_name='incoming_merge_requests',
+        verbose_name="Dòng họ đích (Bản gốc A)",
+    )
+    source_clan = models.ForeignKey(
+        Clan,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='outgoing_merge_requests',
+        verbose_name="Dòng họ nguồn (Bản B - nếu gửi từ tài khoản)",
+    )
+    anchor_member = models.ForeignKey(
+        Member,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='merge_requests',
+        verbose_name="Điểm Neo trên cây gốc",
+    )
+    merge_token = models.ForeignKey(
+        MergeToken,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='merge_requests',
+        verbose_name="Mã ghép nối đã dùng",
+    )
+    submitted_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='submitted_merge_requests',
+        verbose_name="Người gửi nhánh",
+    )
+    source_label = models.CharField(
+        max_length=200,
+        default='',
+        verbose_name="Tên nguồn gửi (Dòng họ / File JSON)",
+    )
+    note = models.TextField(
+        null=True,
+        blank=True,
+        verbose_name="Lời nhắn của người gửi",
+    )
+    source_payload = models.JSONField(
+        default=dict,
+        verbose_name="Bản nháp dữ liệu Bản B (JSON)",
+    )
+    diff_payload = models.JSONField(
+        default=dict,
+        verbose_name="Kết quả so sánh khác biệt (Diff)",
+    )
+    resolution_payload = models.JSONField(
+        null=True,
+        blank=True,
+        verbose_name="Quyết định chọn trường của Admin",
+    )
+    backup_snapshot = models.JSONField(
+        null=True,
+        blank=True,
+        verbose_name="Bản chụp nhánh gốc trước khi hợp nhất",
+    )
+    status = models.CharField(
+        max_length=15,
+        choices=StatusChoices.choices,
+        default=StatusChoices.PENDING,
+        verbose_name="Trạng thái",
+    )
+    reviewed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reviewed_merge_requests',
+        verbose_name="Người phê duyệt",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True, verbose_name="Thời điểm duyệt")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="Thời điểm gửi")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="Cập nhật lần cuối")
+
+    class Meta:
+        db_table = 'merge_requests'
+        verbose_name = 'Yêu cầu Ghép Nối Gia Phả'
+        verbose_name_plural = 'Danh sách Yêu cầu Ghép Nối Gia Phả'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"Merge #{self.id} ({self.source_label} -> {self.target_clan.name}) [{self.status}]"

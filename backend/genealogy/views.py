@@ -16,7 +16,11 @@ from .models import (
     Marriage,
     Event,
     User,
+    MergeRequest,
+    MergeToken,
     generate_invite_code,
+    generate_merge_token_raw,
+    hash_merge_token
 )
 from .permissions import (
     IsAdminOrEditorForEdit,
@@ -33,10 +37,22 @@ from .serializers import (
     MemberSerializer,
     MarriageSerializer,
     EventSerializer,
+    MergeTokenCreateSerializer,
+    MergeTokenSerializer,
+    MergeVerifyTokenSerializer,
+    MergeSubmitSerializer,
+    MergeRequestListSerializer,
+    MergeRequestDetailSerializer,
+    MergeApproveSerializer,
 )
 from .utils import analyze_relationship
 
-
+from .merge_utils import (
+    export_subtree_payload,
+    normalize_incoming_source_payload,
+    compute_tree_diff,
+    apply_merge_resolutions,
+)
 def get_active_clan(request):
     """
     Xác định dòng họ đang được truy vấn để cô lập dữ liệu (Multi-Tenant):
@@ -657,3 +673,393 @@ class RelationshipView(APIView):
                 'path_edge_pairs': analysis_a_to_b['path_edge_pairs'],
             },
         })
+
+# ==============================================================================
+# 5. NHÓM API GHÉP NỐI NHÁNH BẰNG MÃ AN TOÀN & SO SÁNH DIFF (TASK 6.4)
+# ==============================================================================
+
+def _can_manage_anchor(user: User, anchor_member: Member) -> bool:
+    """ADMIN quản lý toàn bộ dòng họ; EDITOR chỉ quản lý Điểm Neo thuộc Chi mình phụ trách."""
+    if user.role == User.RoleChoices.ADMIN:
+        return True
+    if user.role == User.RoleChoices.EDITOR:
+        return bool(user.managed_branch_id and anchor_member.branch_id == user.managed_branch_id)
+    return False
+
+
+class MergeTokenListCreateView(APIView):
+    """
+    GET  /api/v1/merge/tokens/ -> Danh sách mã ghép nối đã tạo của dòng họ.
+    POST /api/v1/merge/tokens/ -> Tạo mã ghép nối 1 lần dùng gắn vào 1 Điểm Neo (trả raw_token 1 lần duy nhất).
+    """
+    permission_classes = [IsClanAdminOrEditor]
+
+    def get(self, request):
+        queryset = (
+            MergeToken.objects.select_related('anchor_member', 'created_by')
+            .filter(clan=request.user.clan)
+            .order_by('-created_at')
+        )
+        if request.user.role == User.RoleChoices.EDITOR:
+            queryset = queryset.filter(anchor_member__branch_id=request.user.managed_branch_id)
+        return Response(MergeTokenSerializer(queryset, many=True).data)
+
+    def post(self, request):
+        serializer = MergeTokenCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        anchor = get_object_or_404(
+            Member,
+            id=serializer.validated_data['anchor_member_id'],
+            clan=request.user.clan,
+        )
+        if not _can_manage_anchor(request.user, anchor):
+            return Response(
+                {'error': 'Trưởng chi chỉ được tạo mã ghép nối cho Điểm Neo thuộc Chi mình quản lý.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        raw_token = generate_merge_token_raw()
+        token_hash = hash_merge_token(raw_token)
+        while MergeToken.objects.filter(token_hash=token_hash).exists():
+            raw_token = generate_merge_token_raw()
+            token_hash = hash_merge_token(raw_token)
+
+        expires_at = timezone.now() + timedelta(hours=serializer.validated_data['expires_in_hours'])
+        token_obj = MergeToken.objects.create(
+            clan=request.user.clan,
+            anchor_member=anchor,
+            token_hash=token_hash,
+            token_prefix=f"{raw_token[:8]}-****",
+            note=serializer.validated_data.get('note', '').strip() or None,
+            created_by=request.user,
+            expires_at=expires_at,
+        )
+
+        return Response(
+            {
+                'message': 'Đã tạo Mã Ghép Nối thành công. Hãy sao chép và gửi riêng cho người quản lý nhánh (mã gốc chỉ hiển thị 1 lần).',
+                'raw_token': raw_token,
+                'token': MergeTokenSerializer(token_obj).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class MergeTokenDeleteView(APIView):
+    """DELETE /api/v1/merge/tokens/<id>/ -> Hủy/thu hồi mã ghép nối."""
+    permission_classes = [IsClanAdminOrEditor]
+
+    def delete(self, request, token_id):
+        token_obj = get_object_or_404(
+            MergeToken.objects.select_related('anchor_member'),
+            id=token_id,
+            clan=request.user.clan,
+        )
+        if not _can_manage_anchor(request.user, token_obj.anchor_member):
+            return Response(
+                {'error': 'Bạn không có quyền thu hồi mã ghép nối của Chi khác.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        token_obj.delete()
+        return Response({'message': 'Đã thu hồi mã ghép nối.'}, status=status.HTTP_200_OK)
+
+
+class MergeVerifyTokenView(APIView):
+    """
+    POST /api/v1/merge/verify-token/
+    Kiểm tra mã ghép nối hợp lệ trước khi gửi nhánh (chỉ trả metadata tối thiểu, không lộ cây gốc).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = MergeVerifyTokenSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        token_hash = hash_merge_token(serializer.validated_data['merge_token'])
+        token_obj = (
+            MergeToken.objects.select_related('clan', 'anchor_member')
+            .filter(token_hash=token_hash)
+            .first()
+        )
+        if not token_obj:
+            return Response(
+                {'error': 'Mã ghép nối không tồn tại hoặc đã bị thu hồi.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if token_obj.is_used:
+            return Response(
+                {'error': 'Mã ghép nối này đã được sử dụng. Vui lòng xin Trưởng tộc cấp mã mới.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if token_obj.is_expired:
+            return Response(
+                {'error': 'Mã ghép nối đã hết hạn hiệu lực.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response({
+            'valid': True,
+            'target_clan_name': token_obj.clan.name,
+            'anchor_member_name': token_obj.anchor_member.full_name,
+            'anchor_generation': token_obj.anchor_member.generation,
+            'expires_at': token_obj.expires_at,
+        })
+
+
+class MergeExportSubtreeView(APIView):
+    """
+    GET /api/v1/merge/export-subtree/?anchor_id=<id>
+    Xuất dữ liệu nhánh con của dòng họ mình ra JSON chuẩn (kèm sync_uuid) để gửi ghép nối hoặc sao lưu.
+    """
+    permission_classes = [IsClanAdminOrEditor]
+
+    def get(self, request):
+        clan = request.user.clan
+        anchor_id = request.query_params.get('anchor_id')
+
+        if anchor_id:
+            anchor = get_object_or_404(Member, id=anchor_id, clan=clan)
+        else:
+            anchor = (
+                Member.objects.filter(clan=clan, father__isnull=True, mother__isnull=True)
+                .order_by('generation', 'birth_order', 'id')
+                .first()
+                or Member.objects.filter(clan=clan).order_by('generation', 'id').first()
+            )
+            if not anchor:
+                return Response(
+                    {'error': 'Dòng họ hiện chưa có thành viên nào để xuất.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        payload = export_subtree_payload(clan, anchor)
+        return Response({
+            'clan_name': clan.name,
+            'anchor_name': anchor.full_name,
+            'payload': payload,
+        })
+
+
+class MergeSubmitView(APIView):
+    """
+    POST /api/v1/merge/submit/
+    Người quản lý nhánh nhập mã ghép nối để gửi nhánh (từ Clan của họ hoặc từ JSON) vào hàng chờ PENDING.
+    Mã ghép nối tự động bị vô hiệu (is_used=True) ngay khi gửi thành công.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = MergeSubmitSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        token_hash = hash_merge_token(data['merge_token'])
+
+        with transaction.atomic():
+            token_obj = (
+                MergeToken.objects.select_for_update()
+                .select_related('clan', 'anchor_member')
+                .filter(token_hash=token_hash)
+                .first()
+            )
+            if not token_obj:
+                return Response(
+                    {'error': 'Mã ghép nối không tồn tại hoặc đã bị thu hồi.'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            if token_obj.is_used:
+                return Response(
+                    {'error': 'Mã ghép nối này đã được sử dụng.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if token_obj.is_expired:
+                return Response(
+                    {'error': 'Mã ghép nối đã hết hạn hiệu lực.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            mode = data['mode']
+            source_clan = None
+            source_label = data.get('source_label', '').strip()
+
+            if mode == 'CLAN':
+                user = request.user
+                if not user.clan_id or user.membership_status != User.MembershipStatusChoices.APPROVED:
+                    return Response(
+                        {'error': 'Tài khoản của bạn chưa thuộc dòng họ nào đã duyệt để gửi nhánh.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                source_clan = user.clan
+                source_anchor_id = data.get('source_anchor_member_id')
+                if source_anchor_id:
+                    source_anchor = get_object_or_404(Member, id=source_anchor_id, clan=source_clan)
+                else:
+                    source_anchor = (
+                        Member.objects.filter(clan=source_clan, father__isnull=True, mother__isnull=True)
+                        .order_by('generation', 'birth_order', 'id')
+                        .first()
+                        or Member.objects.filter(clan=source_clan).order_by('generation', 'id').first()
+                    )
+                    if not source_anchor:
+                        return Response(
+                            {'error': 'Dòng họ nguồn chưa có thành viên nào.'},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                normalized_source = export_subtree_payload(source_clan, source_anchor)
+                if not source_label:
+                    source_label = f"{source_clan.name} (Gốc: {source_anchor.full_name})"
+            else:
+                raw_json = data.get('source_payload')
+                if not raw_json or not isinstance(raw_json, dict):
+                    return Response(
+                        {'error': 'Chế độ JSON bắt buộc phải truyền object source_payload hợp lệ.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                try:
+                    normalized_source = normalize_incoming_source_payload(raw_json)
+                except ValueError as exc:
+                    return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+                if not source_label:
+                    source_label = f"Bản nháp JSON ({len(normalized_source['members'])} thành viên)"
+
+            # Xuất nhánh tương ứng từ Bản gốc A quanh Điểm Neo và chạy thuật toán Diff
+            target_payload = export_subtree_payload(token_obj.clan, token_obj.anchor_member)
+            diff_payload = compute_tree_diff(target_payload, normalized_source)
+
+            merge_req = MergeRequest.objects.create(
+                target_clan=token_obj.clan,
+                source_clan=source_clan,
+                anchor_member=token_obj.anchor_member,
+                merge_token=token_obj,
+                submitted_by=request.user,
+                source_label=source_label,
+                note=data.get('note', '').strip() or None,
+                source_payload=normalized_source,
+                diff_payload=diff_payload,
+                status=MergeRequest.StatusChoices.PENDING,
+            )
+
+            # Vô hiệu hóa mã ghép nối ngay lập tức (dùng 1 lần)
+            token_obj.is_used = True
+            token_obj.used_at = timezone.now()
+            token_obj.save(update_fields=['is_used', 'used_at'])
+
+        return Response(
+            {
+                'message': (
+                    f"Đã gửi yêu cầu ghép nhánh vào {token_obj.clan.name} "
+                    f"(Điểm Neo: {token_obj.anchor_member.full_name}). Vui lòng chờ Quản trị viên đối chiếu & phê duyệt."
+                ),
+                'merge_request_id': merge_req.id,
+                'summary': diff_payload.get('summary', {}),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class MergeRequestListView(APIView):
+    """GET /api/v1/merge/requests/ -> Danh sách yêu cầu ghép nhánh gửi tới dòng họ."""
+    permission_classes = [IsClanAdminOrEditor]
+
+    def get(self, request):
+        queryset = (
+            MergeRequest.objects.select_related('anchor_member', 'submitted_by', 'reviewed_by')
+            .filter(target_clan=request.user.clan)
+            .order_by('-created_at')
+        )
+        if request.user.role == User.RoleChoices.EDITOR:
+            queryset = queryset.filter(anchor_member__branch_id=request.user.managed_branch_id)
+
+        status_filter = request.query_params.get('status')
+        if status_filter:
+            queryset = queryset.filter(status=status_filter.upper())
+
+        return Response(MergeRequestListSerializer(queryset, many=True).data)
+
+
+class MergeRequestDetailView(APIView):
+    """GET /api/v1/merge/requests/<id>/ -> Xem chi tiết Diff 4 nhóm để đối chiếu Side-by-Side."""
+    permission_classes = [IsClanAdminOrEditor]
+
+    def get(self, request, request_id):
+        merge_req = get_object_or_404(
+            MergeRequest.objects.select_related('anchor_member', 'submitted_by', 'reviewed_by'),
+            id=request_id,
+            target_clan=request.user.clan,
+        )
+        if merge_req.anchor_member and not _can_manage_anchor(request.user, merge_req.anchor_member):
+            return Response(
+                {'error': 'Bạn không có quyền xem yêu cầu ghép nhánh của Chi khác.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return Response(MergeRequestDetailSerializer(merge_req).data)
+
+
+class MergeRequestApproveView(APIView):
+    """POST /api/v1/merge/requests/<id>/approve/ -> Chốt Bản chính & Hợp nhất trong transaction.atomic()."""
+    permission_classes = [IsClanAdminOrEditor]
+
+    def post(self, request, request_id):
+        merge_req = get_object_or_404(
+            MergeRequest.objects.select_related('target_clan', 'anchor_member'),
+            id=request_id,
+            target_clan=request.user.clan,
+        )
+        if merge_req.anchor_member and not _can_manage_anchor(request.user, merge_req.anchor_member):
+            return Response(
+                {'error': 'Trưởng chi chỉ được phê duyệt nhánh thuộc Chi mình quản lý.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = MergeApproveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            stats = apply_merge_resolutions(merge_req, serializer.validated_data, request.user)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            {
+                'message': 'Đã hợp nhất nhánh thành công vào Bản chính và lưu bản chụp sao lưu.',
+                'stats': stats,
+                'merge_request': MergeRequestDetailSerializer(merge_req).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class MergeRequestRejectView(APIView):
+    """POST /api/v1/merge/requests/<id>/reject/ -> Từ chối yêu cầu ghép nhánh."""
+    permission_classes = [IsClanAdminOrEditor]
+
+    def post(self, request, request_id):
+        merge_req = get_object_or_404(
+            MergeRequest.objects.select_related('anchor_member'),
+            id=request_id,
+            target_clan=request.user.clan,
+        )
+        if merge_req.anchor_member and not _can_manage_anchor(request.user, merge_req.anchor_member):
+            return Response(
+                {'error': 'Trưởng chi chỉ được từ chối nhánh thuộc Chi mình quản lý.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if merge_req.status != MergeRequest.StatusChoices.PENDING:
+            return Response(
+                {'error': 'Yêu cầu ghép nối này đã được xử lý trước đó.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        merge_req.status = MergeRequest.StatusChoices.REJECTED
+        merge_req.reviewed_by = request.user
+        merge_req.reviewed_at = timezone.now()
+        merge_req.save(update_fields=['status', 'reviewed_by', 'reviewed_at', 'updated_at'])
+
+        return Response(
+            {
+                'message': 'Đã từ chối yêu cầu ghép nhánh.',
+                'merge_request': MergeRequestListSerializer(merge_req).data,
+            },
+            status=status.HTTP_200_OK,
+        )

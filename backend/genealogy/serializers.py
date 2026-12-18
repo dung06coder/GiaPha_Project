@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import Clan, User, Branch, Member, Marriage, Event
+from .models import Clan, User, Branch, Member, Marriage, Event,MergeToken,MergeRequest
 
 
 class ClanSerializer(serializers.ModelSerializer):
@@ -155,3 +155,115 @@ class MemberSerializer(serializers.ModelSerializer):
             data['biography'] = "Thông tin tiểu sử bị ẩn đối với người còn sống để bảo mật."
 
         return data
+    
+
+# ==============================================================================
+# SERIALIZERS GHÉP NỐI GIA PHẢ & SO SÁNH DIFF (TASK 6.4)
+# ==============================================================================
+
+class MergeTokenCreateSerializer(serializers.Serializer):
+    anchor_member_id = serializers.IntegerField()
+    expires_in_hours = serializers.IntegerField(min_value=1, max_value=168, default=48)
+    note = serializers.CharField(max_length=255, required=False, allow_blank=True, default='')
+
+
+class MergeTokenSerializer(serializers.ModelSerializer):
+    anchor_member_name = serializers.CharField(source='anchor_member.full_name', read_only=True)
+    anchor_generation = serializers.IntegerField(source='anchor_member.generation', read_only=True)
+    created_by_username = serializers.CharField(source='created_by.username', read_only=True)
+    is_valid = serializers.BooleanField(read_only=True)
+    is_expired = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = MergeToken
+        fields = [
+            'id',
+            'token_prefix',
+            'anchor_member',
+            'anchor_member_name',
+            'anchor_generation',
+            'note',
+            'created_by',
+            'created_by_username',
+            'expires_at',
+            'is_used',
+            'used_at',
+            'is_expired',
+            'is_valid',
+            'created_at',
+        ]
+
+
+class MergeVerifyTokenSerializer(serializers.Serializer):
+    merge_token = serializers.CharField(max_length=64)
+
+
+class MergeSubmitSerializer(serializers.Serializer):
+    merge_token = serializers.CharField(max_length=64)
+    mode = serializers.ChoiceField(choices=['CLAN', 'JSON'], default='JSON')
+    source_anchor_member_id = serializers.IntegerField(required=False, allow_null=True)
+    source_label = serializers.CharField(max_length=200, required=False, allow_blank=True, default='')
+    note = serializers.CharField(required=False, allow_blank=True, default='')
+    source_payload = serializers.JSONField(required=False, allow_null=True)
+
+
+class MergeRequestListSerializer(serializers.ModelSerializer):
+    anchor_member_name = serializers.CharField(source='anchor_member.full_name', read_only=True)
+    anchor_generation = serializers.IntegerField(source='anchor_member.generation', read_only=True)
+    submitted_by_username = serializers.CharField(source='submitted_by.username', read_only=True)
+    reviewed_by_username = serializers.CharField(source='reviewed_by.username', read_only=True)
+    diff_summary = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MergeRequest
+        fields = [
+            'id',
+            'target_clan',
+            'source_clan',
+            'anchor_member',
+            'anchor_member_name',
+            'anchor_generation',
+            'source_label',
+            'note',
+            'status',
+            'submitted_by',
+            'submitted_by_username',
+            'reviewed_by',
+            'reviewed_by_username',
+            'reviewed_at',
+            'diff_summary',
+            'created_at',
+            'updated_at',
+        ]
+
+    def get_diff_summary(self, obj):
+        return (obj.diff_payload or {}).get('summary', {})
+
+
+class MergeRequestDetailSerializer(MergeRequestListSerializer):
+    has_backup_snapshot = serializers.SerializerMethodField()
+
+    class Meta(MergeRequestListSerializer.Meta):
+        fields = MergeRequestListSerializer.Meta.fields + [
+            'diff_payload',
+            'resolution_payload',
+            'has_backup_snapshot',
+        ]
+
+    def get_has_backup_snapshot(self, obj):
+        return bool(obj.backup_snapshot)
+
+
+class MergeApproveSerializer(serializers.Serializer):
+    accept_added_keys = serializers.ListField(
+        child=serializers.CharField(), required=False, allow_null=True
+    )
+    conflict_resolutions = serializers.ListField(
+        child=serializers.DictField(), required=False, default=list
+    )
+    ambiguous_resolutions = serializers.ListField(
+        child=serializers.DictField(), required=False, default=list
+    )
+    delete_target_ids = serializers.ListField(
+        child=serializers.IntegerField(), required=False, default=list
+    )

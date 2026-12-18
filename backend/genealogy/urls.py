@@ -19,6 +19,15 @@ from .views import (
     EventViewSet,
     TreeView,
     RelationshipView,
+    MergeTokenListCreateView,
+    MergeTokenDeleteView,
+    MergeVerifyTokenView,
+    MergeExportSubtreeView,
+    MergeSubmitView,
+    MergeRequestListView,
+    MergeRequestDetailView,
+    MergeRequestApproveView,
+    MergeRequestRejectView,
 )
 
 router = DefaultRouter()
@@ -45,6 +54,17 @@ urlpatterns = [
     path('clans/members/<int:user_id>/revoke/', ClanMemberRevokeView.as_view(), name='clan_member_revoke'),
     path('clans/members/<int:user_id>/role/', ClanMemberRoleView.as_view(), name='clan_member_role'),
 
+    # Cụm API Ghép nối Nhánh & So sánh Diff (Task 6.4)
+    path('merge/tokens/', MergeTokenListCreateView.as_view(), name='merge_token_list_create'),
+    path('merge/tokens/<int:token_id>/', MergeTokenDeleteView.as_view(), name='merge_token_delete'),
+    path('merge/verify-token/', MergeVerifyTokenView.as_view(), name='merge_verify_token'),
+    path('merge/export-subtree/', MergeExportSubtreeView.as_view(), name='merge_export_subtree'),
+    path('merge/submit/', MergeSubmitView.as_view(), name='merge_submit'),
+    path('merge/requests/', MergeRequestListView.as_view(), name='merge_request_list'),
+    path('merge/requests/<int:request_id>/', MergeRequestDetailView.as_view(), name='merge_request_detail'),
+    path('merge/requests/<int:request_id>/approve/', MergeRequestApproveView.as_view(), name='merge_request_approve'),
+    path('merge/requests/<int:request_id>/reject/', MergeRequestRejectView.as_view(), name='merge_request_reject'),
+    
     # Cụm API Cây Gia Phả & Tra cứu Xưng hô (Đặt TRÊN router.urls)
     path('tree/', TreeView.as_view(), name='tree_data'),
     path('members/relationship/', RelationshipView.as_view(), name='member_relationship'),
